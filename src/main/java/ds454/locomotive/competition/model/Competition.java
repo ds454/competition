@@ -1,13 +1,16 @@
 package ds454.locomotive.competition.model;
 
+import java.time.Instant;
 import java.util.HashSet;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
 import org.springframework.data.annotation.Id;
+import org.springframework.data.mongodb.core.index.Indexed;
 import org.springframework.data.mongodb.core.mapping.Document;
 
+import ds454.locomotive.generated.grpc.competition.CompetitionState;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -20,6 +23,9 @@ public class Competition {
 
     @Setter
     private String name;
+
+    @Indexed
+    private CompetitionState state;
 
     private String gameId;
     private User host;
@@ -36,6 +42,8 @@ public class Competition {
     }
 
     public Competition(String name, String gameId, User host, Long startTime, Long endTime) {
+        var now = Instant.now().getEpochSecond();
+
         this.uuid = UUID.randomUUID();
         this.name = name;
         this.gameId = gameId;
@@ -46,7 +54,11 @@ public class Competition {
         // The host also participates in the competition
         competitors.add(host);
 
-        lastRefresh = null;
+        // If the start time is in the past, the competition is running. Otherwise, it hasn't started yet.
+        this.state = startTime < now ? CompetitionState.RUNNING : CompetitionState.NOT_STARTED;
+        
+        // Should be able to update
+        lastRefresh = now - 86400;
         refreshing = false;
     }
 
