@@ -2,6 +2,7 @@
 
 package ds454.locomotive.competition.spring;
 
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 
@@ -27,9 +28,14 @@ import com.mongodb.ServerAddress;
  * MONGO_INITDB_ROOT_USERNAME - same names the official mongo image uses,
  * MONGO_INITDB_ROOT_PASSWORD so one .env file can feed both containers
  * MONGO_DB - database the service reads and writes
- * MONGO_PORT - usually 27017
- * DBHOST - hostname of the mongo container
+ * MONGO_REPLICA_URIS - comma separated host:port list of the replica set
+ * members, e.g. "db-1:27017,db-2:27017,db-3:27017". The port is
+ * optional and defaults to 27017. Listing a single member also works;
+ * the driver discovers the rest of the set from it.
  * Optional:
+ * MONGO_REPLICA_SET - replica set name (e.g. "rs0"). When set, the driver
+ * only accepts members of that set, and always finds the primary
+ * even if only one host is listed. Leave unset for a standalone mongod.
  * MONGO_AUTH_DB - database the user is defined in (default "admin",
  * which is where the mongo image creates the root user)
  */
@@ -42,8 +48,8 @@ public class PersistenceConfig extends AbstractMongoClientConfiguration {
     private final String dbUser = requireEnv("MONGO_INITDB_ROOT_USERNAME");
     private final String dbPass = requireEnv("MONGO_INITDB_ROOT_PASSWORD");
     private final String dbName = requireEnv("MONGO_DB");
-    private final String dbPort = requireEnv("MONGO_PORT");
-    private final String dbHost = requireEnv("DBHOST");
+    private final List<ServerAddress> dbHosts = parseHosts(requireEnv("MONGO_REPLICA_URIS"));
+    private final String replicaSet = envOrDefault("MONGO_REPLICA_SET", null);
     private final String authDb = envOrDefault("MONGO_AUTH_DB", "admin");
 
     @Override
@@ -53,11 +59,18 @@ public class PersistenceConfig extends AbstractMongoClientConfiguration {
 
     @Override
     protected void configureClientSettings(MongoClientSettings.Builder builder) {
-        log.info("Connecting to MongoDB at {}:{} (database '{}')", dbHost, dbPort, dbName);
+        log.info("Connecting to MongoDB at {} (replica set '{}', database '{}')", dbHosts,
+                replicaSet == null ? "none" : replicaSet, dbName);
 
         builder
-                .applyToClusterSettings(cluster -> cluster.hosts(
-                        List.of(new ServerAddress(dbHost, Integer.parseInt(dbPort)))))
+                .applyToClusterSettings(cluster -> {
+                    cluster.hosts(dbHosts);
+                    // With a set name the driver runs in replica set mode even with one host listed:
+                    // it discovers the other members and routes writes to whichever one is primary.
+                    // Without it, a single host is a direct connection to that node.
+                    if (replicaSet != null)
+                        cluster.requiredReplicaSetName(replicaSet);
+                })
                 // Credential object instead of a connection string, so special
                 // characters in the password don't need URL-encoding
                 .credential(MongoCredential.createCredential(dbUser, authDb, dbPass.toCharArray()))
@@ -90,6 +103,25 @@ public class PersistenceConfig extends AbstractMongoClientConfiguration {
             System.exit(-1);
         }
         return value;
+    }
+
+    /**
+     * Splits "host1:port1,host2:port2" into server addresses. Blank entries
+     * (e.g. from a trailing comma) are skipped. ServerAddress parses the port
+     * itself, defaults it to 27017, and handles bracketed IPv6 hosts.
+     */
+    private static List<ServerAddress> parseHosts(String uris) {
+        List<ServerAddress> hosts = Arrays.stream(uris.split(","))
+                .map(String::trim)
+                .filter(uri -> !uri.isEmpty())
+                .map(ServerAddress::new)
+                .toList();
+
+        if (hosts.isEmpty()) {
+            log.error("MONGO_REPLICA_URIS does not contain any hosts");
+            System.exit(-1);
+        }
+        return hosts;
     }
 
     private static String envOrDefault(String name, String fallback) {
