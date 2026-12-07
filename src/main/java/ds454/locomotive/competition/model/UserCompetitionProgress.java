@@ -37,7 +37,8 @@ public class UserCompetitionProgress implements Comparable<UserCompetitionProgre
         }
 
         // Need to cast for floating point division
-        this.completionPercent = (float)achieved / (float)progress.size();
+        if (progress.size() == 0) this.completionPercent = 0f;
+        else this.completionPercent = (float)achieved / (float)progress.size();
 
         this.progress.addAll(progress);
 

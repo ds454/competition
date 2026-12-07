@@ -128,4 +128,25 @@ public class CompetitionGrpcService extends CompetitionServiceGrpc.CompetitionSe
         responseObserver.onNext(result.build());
         responseObserver.onCompleted();
     }
+
+    @Override
+    public void getLiveCompetitionState(GetCompetitionStateRequest request,
+            StreamObserver<GetCompetitionStateResponse> responseObserver) {
+        // TODO: implement. Falls back to UNIMPLEMENTED until then.
+        super.getLiveCompetitionState(request, responseObserver);
+    }
+
+    @Override
+    public void getCompetitionProgress(GetCompetitionProgressRequest request,
+            StreamObserver<GetCompetitionProgressResponse> responseObserver) {
+        // TODO: implement. Falls back to UNIMPLEMENTED until then.
+        super.getCompetitionProgress(request, responseObserver);
+    }
+
+    @Override
+    public void getCompetitionProgressStream(GetCompetitionProgressRequest request,
+            StreamObserver<GetCompetitionProgressResponse> responseObserver) {
+        // TODO: implement. Falls back to UNIMPLEMENTED until then.
+        super.getCompetitionProgressStream(request, responseObserver);
+    }
 }

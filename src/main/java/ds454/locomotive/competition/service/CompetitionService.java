@@ -1,6 +1,7 @@
 package ds454.locomotive.competition.service;
 
 import java.time.Instant;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -29,6 +30,9 @@ public class CompetitionService {
     // 0 if a user can only accept competitions that have yet to start
     // 1 if a user can accept competitions that have already started
     private static final int acceptInvitationCondition = Integer.valueOf(System.getenv("ACCEPT_INVITATION_CONDITION"));
+
+    // We can only cancel competitions that haven't started yet or are running. We cannot cancel a competition that is finalizing, finished, or already cancelled.
+    private static final EnumSet<CompetitionState> cancellable = EnumSet.of(CompetitionState.NOT_STARTED, CompetitionState.RUNNING);
 
     private final CompetitionRepository compRepo;
 
@@ -187,7 +191,13 @@ public class CompetitionService {
     }
 
     public Optional<Problem> cancelCompetition(String competitionId, String userUuid) {
-        var repoComp = compRepo.findById(UUID.fromString(competitionId));
+        UUID uuid;
+        try {
+            uuid = UUID.fromString(competitionId);
+        } catch (Exception ignore) {
+            return Optional.of(Problem.newBuilder().setProblem(ProblemType.ServerError).build());
+        }
+        var repoComp = compRepo.findById(uuid);
         if (repoComp.isEmpty()) {
             log.debug("Competition {} does not exist", competitionId);
             return Optional.of(Problem.newBuilder().setProblem(ProblemType.CompetitionDoesNotExist).build());
@@ -200,8 +210,19 @@ public class CompetitionService {
             return Optional.of(Problem.newBuilder().setProblem(ProblemType.InsufficientPermissions).build());
         }
 
+        // Check and make sure the competition is cancellable (either NOT_STARTED or
+        // RUNNING)
+        if (cancellable.contains(competition.getState())) {
+            log.debug("Competition {} is in the state {}, so is unable to be cancelled.", uuid.toString(), competition.getState().toString());
+            return Optional.of(Problem.newBuilder().setProblem(ProblemType.CompetitionAlreadyEnded).setMessage("It is too late to cancel the competition").build());
+        }
+
         // Delete/Cancel the competition
-        compRepo.deleteById(UUID.fromString(competitionId));
+        var response = compRepo.cancelCompetition(uuid, cancellable, CompetitionState.CANCELLED, null);
+        if (response == 0) {
+            log.debug("Unable to cancel competition {} when we thought we could");
+            return Optional.of(Problem.newBuilder().setProblem(ProblemType.ServerError).setMessage("Unable to cancel competition").build());
+        }
 
         return Optional.empty();
     }
