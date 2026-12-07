@@ -16,9 +16,35 @@ public class CompetitionProgressSnapshot {
     protected CompetitionProgressSnapshot() {
     }
 
-    public CompetitionProgressSnapshot(Collection<UserCompetitionProgress> partialProgress) throws IllegalArgumentException {
-        if (partialProgress.size() < 2) {
-            throw new IllegalArgumentException("There must be at least two people in a competition");
+    public CompetitionProgressSnapshot(Collection<UserCompetitionProgress> userProgress) {
+        rankProgress(userProgress);
+    }
+
+    public CompetitionProgressSnapshot(CompetitionProgressSnapshot other) {
+        progress = new ArrayList<>(other.progress.size());
+        for (UserCompetitionProgress fromOther : other.progress)
+            progress.add(new UserCompetitionProgress(fromOther));
+    }
+
+    // Snapshot for a competition that hasn't been refreshed yet: every user has every win condition
+    // not completed, so everyone ties at rank 1. The first refresh replaces it with real progress.
+    public static CompetitionProgressSnapshot BuildEmpty(Collection<User> users, Collection<? extends Achievement> winConditions) {
+        var zeroProgress = new ArrayList<UserCompetitionProgress>(users.size());
+        for (User user : users) {
+            var notCompleted = new ArrayList<UserAchievement>(winConditions.size());
+            for (Achievement winCondition : winConditions)
+                notCompleted.add(new UserAchievement(winCondition, false, null));
+
+            zeroProgress.add(new UserCompetitionProgress(user, notCompleted, null));
+        }
+        var empty = new CompetitionProgressSnapshot(zeroProgress);
+        return empty;
+    }
+
+    // Ranks users
+    private void rankProgress(Collection<UserCompetitionProgress> partialProgress) {
+        if (partialProgress.isEmpty()) {
+            throw new IllegalArgumentException("There must be at least one person in a competition");
         }
 
         progress = new ArrayList<>(partialProgress.size());
@@ -34,7 +60,7 @@ public class CompetitionProgressSnapshot {
         // Five player competition: Same as four player case, but the person in last is in fifth place unless they tie with the other two, then they are in third place.
         Collections.sort(progress);
 
-        // We know the person in first has the first place rank, and that there are at least two people in the competition.
+        // We know the person in first has the first place rank, and that there is at least one person in the competition.
         progress.get(0).setRank(1);
         for (int i = 1; i < progress.size(); i++) {
             // Rank is i + 1 unless we are tied with the person before us

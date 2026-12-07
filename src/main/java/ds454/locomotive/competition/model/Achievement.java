@@ -7,7 +7,7 @@ import org.springframework.data.mongodb.core.index.Indexed;
 import lombok.Getter;
 
 @Getter
-public abstract class Achievement {
+public class Achievement {
 
     @Indexed
     private String achievementId;

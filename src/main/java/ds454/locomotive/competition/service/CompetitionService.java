@@ -1,19 +1,32 @@
 package ds454.locomotive.competition.service;
 
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
+import ds454.locomotive.competition.grpc.CompManagedChannel;
 import ds454.locomotive.competition.model.CompetitionInvitation;
 import ds454.locomotive.competition.model.User;
 import ds454.locomotive.competition.repository.CompetitionRepository;
 import ds454.locomotive.competition.util.Result;
+import ds454.locomotive.generated.grpc.AchievementFromSteam;
+import ds454.locomotive.generated.grpc.GetAchievementsForGameAppIdRequest;
+import ds454.locomotive.generated.grpc.GetAchievementsForGameAppIdResponse;
+import ds454.locomotive.generated.grpc.GetGamesFromGameAppIdsRequest;
+import ds454.locomotive.generated.grpc.GetGamesFromGameAppIdsResponse;
+import ds454.locomotive.generated.grpc.SteamServiceGrpc;
 import ds454.locomotive.generated.grpc.competition.*;
 import ds454.locomotive.generated.grpc.problem.Problem;
 import ds454.locomotive.generated.grpc.problem.ProblemType;
@@ -23,6 +36,14 @@ import ds454.locomotive.generated.grpc.problem.ProblemsList;
 public class CompetitionService {
     private static final Logger log = LoggerFactory.getLogger(CompetitionService.class);
 
+    // Future stub: each call returns immediately with a future, so several calls
+    // can be in flight at once.
+    private static final SteamServiceGrpc.SteamServiceFutureStub steamServiceAsync = SteamServiceGrpc
+            .newFutureStub(CompManagedChannel.ToSteamService.getManagedChannel());
+
+    // How long to wait on a single steam service call before giving up.
+    private static final long steamDeadlineSec = Long.valueOf(System.getenv("STEAM_SERVICE_TIMEOUT_S"));
+
     private static final int compNameMaxLen = Integer.valueOf(System.getenv("COMPETITION_NAME_MAX_LEN"));
     private static final int compMinLen = Integer.valueOf(System.getenv("COMPETITION_MIN_LEN_SEC"));
     private static final int compMaxLen = Integer.valueOf(System.getenv("COMPETITION_MAX_LEN_SEC"));
@@ -31,8 +52,11 @@ public class CompetitionService {
     // 1 if a user can accept competitions that have already started
     private static final int acceptInvitationCondition = Integer.valueOf(System.getenv("ACCEPT_INVITATION_CONDITION"));
 
-    // We can only cancel competitions that haven't started yet or are running. We cannot cancel a competition that is finalizing, finished, or already cancelled.
-    private static final EnumSet<CompetitionState> cancellable = EnumSet.of(CompetitionState.NOT_STARTED, CompetitionState.RUNNING);
+    // We can only cancel competitions that haven't started yet or are running. We
+    // cannot cancel a competition that is finalizing, finished, or already
+    // cancelled.
+    private static final EnumSet<CompetitionState> cancellable = EnumSet.of(CompetitionState.NOT_STARTED,
+            CompetitionState.RUNNING);
 
     private final CompetitionRepository compRepo;
 
@@ -40,7 +64,8 @@ public class CompetitionService {
         this.compRepo = compRepo;
     }
 
-    public Result<ds454.locomotive.generated.grpc.competition.Competition, ProblemsList> makeCompetition(String uuid,
+    public Result<ds454.locomotive.generated.grpc.competition.FullCompetition, ProblemsList> makeCompetition(
+            String uuid,
             String steamId,
             MakeCompetitionRequest request) {
 
@@ -53,13 +78,91 @@ public class CompetitionService {
 
         var now = Instant.now().getEpochSecond();
 
+        log.debug("Loading game information from steam service...");
+        long appId;
+        try {
+            appId = Long.parseLong(request.getGameId());
+        } catch (NumberFormatException e) {
+            return new Result.Failure<>(ProblemsList.newBuilder()
+                    .addProblems(makeInvalidInput("game_id", "Game id must be a steam app id")).build());
+        }
+
+        var gameFuture = steamServiceAsync
+                .withDeadlineAfter(steamDeadlineSec, TimeUnit.SECONDS)
+                .getGamesFromGameAppIds(GetGamesFromGameAppIdsRequest.newBuilder().addAppIds(appId).build());
+        var achievementsFuture = steamServiceAsync
+                .withDeadlineAfter(steamDeadlineSec, TimeUnit.SECONDS)
+                .getAchievementsForGameAppId(GetAchievementsForGameAppIdRequest.newBuilder().setAppId(appId).build());
+
+        GetGamesFromGameAppIdsResponse gameResponse;
+        GetAchievementsForGameAppIdResponse achievementsResponse;
+        try {
+            gameResponse = gameFuture.get();
+            achievementsResponse = achievementsFuture.get();
+        } catch (InterruptedException | ExecutionException e) {
+            if (e instanceof InterruptedException)
+                Thread.currentThread().interrupt();
+            log.error("Call to steam service failed", e instanceof ExecutionException ? e.getCause() : e);
+
+            // Shut all the calls down
+            gameFuture.cancel(true);
+            achievementsFuture.cancel(true);
+
+            return new Result.Failure<>(ProblemsList.newBuilder()
+                    .addProblems(Problem.newBuilder().setProblem(ProblemType.UnableToConnectToSteam)
+                            .setMessage("Unable to load the game from steam"))
+                    .build());
+        }
+
+        if (gameResponse.getGamesCount() == 0) {
+            return new Result.Failure<>(ProblemsList.newBuilder()
+                    .addProblems(makeInvalidInput("game_id", "Incompatible game")).build());
+        }
+        var gameName = gameResponse.getGames(0).getName();
+        if (achievementsResponse.hasProblem()) {
+            return new Result.Failure<>(ProblemsList.newBuilder()
+                    .addProblems(achievementsResponse.getProblem()).build());
+        }
+
+        // Map game specific achievement ids to achivement data from steam
+        Map<String, AchievementFromSteam> steamAchievements = new HashMap<>(
+                achievementsResponse.getAchievments().getAchievementFromSteamCount());
+        for (var achievementFromSteam : achievementsResponse.getAchievments().getAchievementFromSteamList())
+            steamAchievements.put(achievementFromSteam.getAchievementName(), achievementFromSteam);
+
+        log.debug("Done");
+
+        // Only the requested achievements become win conditions. Report every unknown
+        // id at once.
+        // Duplicate ids are dropped first so each unknown id is only reported once.
+        var problems = ProblemsList.newBuilder();
+        var winConditions = new HashSet<ds454.locomotive.competition.model.GameAchievement>();
+        for (String achievementId : request.getWinConditionsList().stream().distinct().toList()) {
+            var steamAchievement = steamAchievements.get(achievementId);
+            if (steamAchievement == null) {
+                problems.addProblems(makeInvalidInput("win_conditions",
+                        "This game does not have an achievement with id " + achievementId));
+            } else {
+                winConditions.add(new ds454.locomotive.competition.model.GameAchievement(
+                        steamAchievement.getAchievementName(),
+                        steamAchievement.getAchievementDisplayName(),
+                        steamAchievement.getDescription()));
+            }
+        }
+        if (problems.getProblemsCount() > 0) {
+            log.debug("Found {} unknown win conditions", problems.getProblemsCount());
+            return new Result.Failure<>(problems.build());
+        }
+
         log.debug("Making new competition model");
         var newCompetition = new ds454.locomotive.competition.model.Competition(
                 request.getName(),
                 request.getGameId(),
+                gameName,
                 new User(uuid, steamId),
                 request.getStartTime(),
-                request.getEndTime());
+                request.getEndTime(),
+                winConditions);
 
         newCompetition
                 .getInvitations()
@@ -72,12 +175,12 @@ public class CompetitionService {
 
         log.debug("Saving new competition model to db");
         var success = compRepo.save(newCompetition);
-        var result = modelToGrpc(success);
+        var result = modelToFullCompetition(success, uuid);
 
         return new Result.Success<>(result);
     }
 
-    public List<ds454.locomotive.generated.grpc.competition.Competition> getCompetitions(String uuid,
+    public List<ds454.locomotive.generated.grpc.competition.ShortCompetition> getCompetitions(String uuid,
             GetCompetitionsRequest request) {
         log.debug("Getting competitions for user {}", uuid);
 
@@ -88,7 +191,7 @@ public class CompetitionService {
         else
             log.debug("User {} is in {} competitions", uuid, modelCompetitions.size());
 
-        var grpcCompetitions = modelCompetitions.stream().map(CompetitionService::modelToGrpc).toList();
+        var grpcCompetitions = modelCompetitions.stream().map(CompetitionService::modelToShortCompetition).toList();
 
         return grpcCompetitions;
     }
@@ -97,7 +200,7 @@ public class CompetitionService {
             GetCompetitionPendingInvitationsRequest request) {
 
         // Make sure the competition exists
-        var repoCompetition = compRepo.findById(UUID.fromString(request.getCompetitionUuid()));
+        var repoCompetition = compRepo.findById(UUID.fromString(request.getCompetitionId()));
         if (repoCompetition.isEmpty()) {
             return new Result.Failure<>(Problem.newBuilder().setProblem(ProblemType.CompetitionDoesNotExist)
                     .setField("competition_uuid").setMessage("This competition does not exist").build());
@@ -118,11 +221,12 @@ public class CompetitionService {
                         .toList());
     }
 
-    public List<ds454.locomotive.generated.grpc.competition.Competition> getCompetitionInvites(String requesterUuid) {
+    public List<ds454.locomotive.generated.grpc.competition.ShortCompetition> getCompetitionInvites(
+            String requesterUuid) {
         var competitions = compRepo.getInvitations(requesterUuid);
         log.debug("User {} has {} invitations", requesterUuid, competitions.size());
 
-        var grpcCompetitions = competitions.stream().map(CompetitionService::modelToGrpc).toList();
+        var grpcCompetitions = competitions.stream().map(CompetitionService::modelToShortCompetition).toList();
 
         return grpcCompetitions;
     }
@@ -212,16 +316,19 @@ public class CompetitionService {
 
         // Check and make sure the competition is cancellable (either NOT_STARTED or
         // RUNNING)
-        if (cancellable.contains(competition.getState())) {
-            log.debug("Competition {} is in the state {}, so is unable to be cancelled.", uuid.toString(), competition.getState().toString());
-            return Optional.of(Problem.newBuilder().setProblem(ProblemType.CompetitionAlreadyEnded).setMessage("It is too late to cancel the competition").build());
+        if (!cancellable.contains(competition.getState())) {
+            log.debug("Competition {} is in the state {}, so is unable to be cancelled.", uuid.toString(),
+                    competition.getState().toString());
+            return Optional.of(Problem.newBuilder().setProblem(ProblemType.CompetitionAlreadyEnded)
+                    .setMessage("It is too late to cancel the competition").build());
         }
 
         // Delete/Cancel the competition
         var response = compRepo.cancelCompetition(uuid, cancellable, CompetitionState.CANCELLED, null);
         if (response == 0) {
             log.debug("Unable to cancel competition {} when we thought we could");
-            return Optional.of(Problem.newBuilder().setProblem(ProblemType.ServerError).setMessage("Unable to cancel competition").build());
+            return Optional.of(Problem.newBuilder().setProblem(ProblemType.ServerError)
+                    .setMessage("Unable to cancel competition").build());
         }
 
         return Optional.empty();
@@ -274,6 +381,11 @@ public class CompetitionService {
             problems.addProblems(makeInvalidInput("other_competitors", "Must invite at least one other user"));
         }
 
+        // We need at least one win condition
+        if (request.getWinConditionsCount() == 0) {
+            problems.addProblems(makeInvalidInput("win_conditions", "Must have at least one win condition"));
+        }
+
         return problems.getProblemsCount() == 0 ? Optional.empty() : Optional.of(problems.build());
     }
 
@@ -281,15 +393,35 @@ public class CompetitionService {
         return Problem.newBuilder().setProblem(ProblemType.InvalidInput).setField(field).setMessage(message).build();
     }
 
-    private static ds454.locomotive.generated.grpc.competition.Competition modelToGrpc(
+    private static ds454.locomotive.generated.grpc.competition.ShortCompetition modelToShortCompetition(
             ds454.locomotive.competition.model.Competition comp) {
 
-        return ds454.locomotive.generated.grpc.competition.Competition
+        var partial = ds454.locomotive.generated.grpc.competition.ShortCompetition
+                .newBuilder()
+                .setId(comp.getUuid().toString())
+                .setName(comp.getName())
+                .setGameName(comp.getGameName())
+                .setStartTime(comp.getStartTime())
+                .setEndTime(comp.getEndTime())
+                .setState(comp.getState())
+                .setWinConditionCount(comp.getWinConditions().size());
+
+        if (comp.getCancellationReason() != null)
+            partial.setCancellationReason(comp.getCancellationReason());
+
+        return partial.build();
+    }
+
+    private static ds454.locomotive.generated.grpc.competition.FullCompetition modelToFullCompetition(
+            ds454.locomotive.competition.model.Competition comp, String requester) {
+
+        var partial = ds454.locomotive.generated.grpc.competition.FullCompetition
                 .newBuilder()
                 .setId(comp.getUuid().toString())
                 .setName(comp.getName())
                 .setHostUserId(comp.getHost().getUuid())
                 .setGameId(comp.getGameId())
+                .setGameName(comp.getGameName())
                 .setStartTime(comp.getStartTime())
                 .setEndTime(comp.getEndTime())
                 .addAllCompetitorUuids(comp.getCompetitors().stream().map((user) -> {
@@ -298,6 +430,60 @@ public class CompetitionService {
                         throw new IllegalStateException();
                     return user.getUuid();
                 }).toList())
-                .build();
+                .setState(comp.getState())
+                .addAllWinConditions(comp.getWinConditions().stream().map(winCondition -> CompetitionAchievement
+                        .newBuilder()
+                        .setAchievementId(winCondition.getAchievementId())
+                        .setAchievementName(winCondition.getName())
+                        .setAchievementDescription(winCondition.getDescription())
+                        .build())
+                        .toList())
+                .addAllPendingInvites(comp.getInvitations().stream().map(invitee -> invitee.getUserUuid()).toList())
+                .setSnapshot(extractCompetitionProgressSnapshot(comp, requester));
+
+        if (comp.getCancellationReason() != null)
+            partial.setCancellationReason(comp.getCancellationReason());
+
+        return partial.build();
+    }
+
+    private static ds454.locomotive.generated.grpc.competition.CompetitionProgressSnapshot extractCompetitionProgressSnapshot(
+            ds454.locomotive.competition.model.Competition comp, String requester) {
+
+        var snapshot = comp.getSnapshot();
+
+        var usersProgress = snapshot.getProgress().stream()
+                .map(userProgress -> UserCompetitionProgress.newBuilder()
+                        .setUserUuid(userProgress.getUser().getUuid())
+                        .setProgressPercent(userProgress.getCompletionPercent())
+                        // The model stores achievements in a set, so sort by id to keep the order stable between responses.
+                        .addAllAchievementProgress(userProgress.getProgress().stream()
+                                .sorted(Comparator.comparing(achievement -> achievement.getAchievementId()))
+                                .map(achievement -> {
+                                    var achievementBuilder = UserCompetitionAchievement.newBuilder()
+                                            .setAchievementId(achievement.getAchievementId())
+                                            .setCompleted(achievement.isCompleted());
+
+                                    if (achievement.getCompletionTime() != null)
+                                        achievementBuilder.setCompletionTime(achievement.getCompletionTime());
+
+                                    return achievementBuilder.build();
+                                })
+                                .toList())
+                        .build())
+                .toList();
+
+        var builder = CompetitionProgressSnapshot
+                .newBuilder()
+                .addAllUsersProgress(usersProgress);
+
+        for (var userProgress : usersProgress) {
+            if (userProgress.getUserUuid().equals(requester)) {
+                builder.setYourProgress(userProgress);
+                break;
+            }
+        }
+
+        return builder.build();
     }
 }

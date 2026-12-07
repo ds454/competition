@@ -29,7 +29,7 @@ public class CompetitionGrpcService extends CompetitionServiceGrpc.CompetitionSe
                 request);
 
         switch (svcResult) {
-            case Result.Success(Competition comp) -> {
+            case Result.Success(FullCompetition comp) -> {
                 log.debug("Received success from competition service");
                 result.setSuccess(comp);
             }
@@ -63,10 +63,11 @@ public class CompetitionGrpcService extends CompetitionServiceGrpc.CompetitionSe
     public void getCompetitionPendingInvitations(GetCompetitionPendingInvitationsRequest request,
             StreamObserver<GetCompetitionPendingInvitationsResponse> responseObserver) {
 
+        log.debug("Received getCompetitionPendingInvitations request");
         var result = GetCompetitionPendingInvitationsResponse.newBuilder();
         var svcResult = compService.getPendingInvitationsForCompetition(HeaderInterceptor.UserUuid.get(), request);
         switch (svcResult) {
-            case Result.Success(List<String> pendingInvites) -> result.setPendingInvitations(PendingCompetitionInvitations.newBuilder().addAllUuids(pendingInvites).build());
+            case Result.Success(List<String> pendingInvites) -> result.setPendingInvitations(PendingCompetitionInvitations.newBuilder().addAllUserUuid(pendingInvites).build());
             case Result.Failure(Problem problem) -> result.setProblem(problem);
         }
 
@@ -130,13 +131,6 @@ public class CompetitionGrpcService extends CompetitionServiceGrpc.CompetitionSe
     }
 
     @Override
-    public void getLiveCompetitionState(GetCompetitionStateRequest request,
-            StreamObserver<GetCompetitionStateResponse> responseObserver) {
-        // TODO: implement. Falls back to UNIMPLEMENTED until then.
-        super.getLiveCompetitionState(request, responseObserver);
-    }
-
-    @Override
     public void getCompetitionProgress(GetCompetitionProgressRequest request,
             StreamObserver<GetCompetitionProgressResponse> responseObserver) {
         // TODO: implement. Falls back to UNIMPLEMENTED until then.
@@ -144,9 +138,37 @@ public class CompetitionGrpcService extends CompetitionServiceGrpc.CompetitionSe
     }
 
     @Override
-    public void getCompetitionProgressStream(GetCompetitionProgressRequest request,
+    public void watchCompetitionState(GetCompetitionStateRequest request,
+            StreamObserver<GetCompetitionStateResponse> responseObserver) {
+        // TODO: implement. Falls back to UNIMPLEMENTED until then.
+        super.watchCompetitionState(request, responseObserver);
+    }
+
+    @Override
+    public void getCompetitionState(GetCompetitionStateRequest request,
+            StreamObserver<GetCompetitionStateResponse> responseObserver) {
+        // TODO: implement. Falls back to UNIMPLEMENTED until then.
+        super.getCompetitionState(request, responseObserver);
+    }
+
+    @Override
+    public void watchCompetitionProgress(GetCompetitionProgressRequest request,
             StreamObserver<GetCompetitionProgressResponse> responseObserver) {
         // TODO: implement. Falls back to UNIMPLEMENTED until then.
-        super.getCompetitionProgressStream(request, responseObserver);
+        super.watchCompetitionProgress(request, responseObserver);
+    }
+
+    @Override
+    public void watchCompetitionInvitations(GetCompetitionInvitationsRequest request,
+            StreamObserver<ShortCompetition> responseObserver) {
+        // TODO: implement. Falls back to UNIMPLEMENTED until then.
+        super.watchCompetitionInvitations(request, responseObserver);
+    }
+
+    @Override
+    public void watchCompetitionPendingInvitations(GetCompetitionPendingInvitationsRequest request,
+            StreamObserver<GetCompetitionPendingInvitationsResponse> responseObserver) {
+        // TODO: implement. Falls back to UNIMPLEMENTED until then.
+        super.watchCompetitionPendingInvitations(request, responseObserver);
     }
 }

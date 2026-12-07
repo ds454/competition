@@ -1,7 +1,7 @@
 package ds454.locomotive.competition.model;
 
-import java.util.HashSet;
-import java.util.Set;
+import java.util.ArrayList;
+import java.util.List;
 
 import lombok.Getter;
 import lombok.Setter;
@@ -15,14 +15,14 @@ public class UserCompetitionProgress implements Comparable<UserCompetitionProgre
 
     private Float completionPercent;
 
-    private Set<UserAchievement> progress = new HashSet<>();
+    private List<UserAchievement> progress = new ArrayList<>();
 
     private Long mostRecentAchievementCompletionTime;
 
     protected UserCompetitionProgress() {
     }
 
-    public UserCompetitionProgress(User user, Set<UserAchievement> progress, Integer rank) {
+    public UserCompetitionProgress(User user, List<UserAchievement> progress, Integer rank) {
         this.user = new User(user);
         this.mostRecentAchievementCompletionTime = 0L;
 

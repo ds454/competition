@@ -4,6 +4,8 @@ import io.grpc.Server;
 import io.grpc.ServerBuilder;
 import io.grpc.ServerInterceptors;
 
+import java.util.concurrent.Executors;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
@@ -28,6 +30,7 @@ public class Main {
 
         s = ServerBuilder.forPort(Main.grpcPort)
                 .addService(ServerInterceptors.intercept(new CompetitionGrpcService(), new HeaderInterceptor()))
+                .executor(Executors.newVirtualThreadPerTaskExecutor())
                 .build()
                 .start();
         log.info("gRPC server started.");

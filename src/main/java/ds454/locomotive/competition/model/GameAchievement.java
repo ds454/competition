@@ -10,6 +10,12 @@ public class GameAchievement extends Achievement {
     protected GameAchievement() {
     }
 
+    public GameAchievement(String achievementId, String name, String description) {
+        super(achievementId);
+        this.name = name;
+        this.description = description;
+    }
+
     public GameAchievement(Achievement achievement, String name, String description) {
         super(achievement.getAchievementId());
         this.name = name;
