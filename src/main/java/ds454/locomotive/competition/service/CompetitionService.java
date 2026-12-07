@@ -260,13 +260,18 @@ public class CompetitionService {
         // Check the relationship between start and end time
         var compLen = request.getEndTime() - request.getStartTime();
 
-        // End time was before start time
+        // Check that end time was before start time
         if (compLen < 0) {
             problems.addProblems(makeInvalidInput("end_time", "End time must be after start time"));
         } else if (compLen < compMinLen) {
             problems.addProblems(makeInvalidInput("end_time", "Competition is too short"));
         } else if (compLen > compMaxLen) {
             problems.addProblems(makeInvalidInput("end_time", "Competition is too long"));
+        }
+
+        // Check that at least one person is invited so we can have at least two players
+        if (request.getOtherCompetitorsCount() < 1) {
+            problems.addProblems(makeInvalidInput("other_competitors", "Must invite at least one other user"));
         }
 
         return problems.getProblemsCount() == 0 ? Optional.empty() : Optional.of(problems.build());
