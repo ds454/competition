@@ -29,6 +29,7 @@ public class Competition {
 
     private String gameId;
     private User host;
+    private Long creationTime;
     private Long startTime;
     private Long endTime;
 
@@ -36,7 +37,7 @@ public class Competition {
     private Set<User> competitors = new HashSet<>();
 
     private Long lastRefresh;
-    private Boolean refreshing;
+    private RefreshLock lock;
 
     protected Competition() {
     }
@@ -48,8 +49,12 @@ public class Competition {
         this.name = name;
         this.gameId = gameId;
         this.host = host;
+        this.creationTime = now;
         this.startTime = startTime;
         this.endTime = endTime;
+
+        // We've never refreshed the competition
+        this.lastRefresh = 0L;
 
         // The host also participates in the competition
         competitors.add(host);
@@ -57,9 +62,8 @@ public class Competition {
         // If the start time is in the past, the competition is running. Otherwise, it hasn't started yet.
         this.state = startTime < now ? CompetitionState.RUNNING : CompetitionState.NOT_STARTED;
         
-        // Should be able to update
-        lastRefresh = now - 86400;
-        refreshing = false;
+        // The competition has never been updated, so we make the lock available for anyone.
+        this.lock = new RefreshLock("", 0L);
     }
 
     @Override

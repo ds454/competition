@@ -10,7 +10,6 @@ import lombok.Getter;
 public class User {
     @Indexed
     private String uuid;
-
     private String steamid;
 
     protected User() {
@@ -19,6 +18,12 @@ public class User {
     public User(String uuid, String steamid) {
         this.uuid = uuid;
         this.steamid = steamid;
+    }
+
+    // Copy constructor
+    public User(User other) {
+        this.uuid = other.uuid;
+        this.steamid = other.steamid;
     }
 
     @Override
