@@ -11,7 +11,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 
 import ds454.locomotive.competition.grpc.CompetitionGrpcService;
+import ds454.locomotive.competition.grpc.ExceptionLoggingInterceptor;
 import ds454.locomotive.competition.grpc.HeaderInterceptor;
+import ds454.locomotive.competition.grpc.InternalCompetitionGrpcService;
 import ds454.locomotive.competition.spring.BeanProvider;
 
 public class Main {
@@ -29,7 +31,12 @@ public class Main {
         Server s;
 
         s = ServerBuilder.forPort(Main.grpcPort)
-                .addService(ServerInterceptors.intercept(new CompetitionGrpcService(), new HeaderInterceptor()))
+                // ExceptionLoggingInterceptor goes last so it runs first and wraps everything
+                .addService(ServerInterceptors.intercept(new CompetitionGrpcService(), new HeaderInterceptor(),
+                        new ExceptionLoggingInterceptor()))
+                // Internal: no HeaderInterceptor, callers are other services, not users
+                .addService(ServerInterceptors.intercept(new InternalCompetitionGrpcService(),
+                        new ExceptionLoggingInterceptor()))
                 .executor(Executors.newVirtualThreadPerTaskExecutor())
                 .build()
                 .start();

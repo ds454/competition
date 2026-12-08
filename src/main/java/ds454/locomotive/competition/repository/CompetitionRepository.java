@@ -12,6 +12,7 @@ import org.springframework.stereotype.Repository;
 
 import ds454.locomotive.competition.model.Competition;
 import ds454.locomotive.competition.model.CompetitionProgressSnapshot;
+import ds454.locomotive.competition.model.User;
 import ds454.locomotive.generated.grpc.competition.CompetitionState;
 
 @Repository
@@ -65,4 +66,24 @@ public interface CompetitionRepository extends MongoRepository<Competition, UUID
     @Update("{ $set: { 'state': ?2, 'cancellationReason': ?3} }")
     long cancelCompetition(UUID competitionId, Collection<CompetitionState> cancellableStates, CompetitionState cancel,
             String reason);
+
+    // Every competition the user is hosting, competing in, or invited to
+    @Query(value = "{ $or: [ { 'competitors.uuid': ?0 }, { 'invitations.userUuid': ?0 }, { 'host.uuid': ?0 } ] }", fields = "{ 'lock': 0 }")
+    List<Competition> findCompetitionsInvolvingUser(String userUuid);
+
+    // Removes the user and swaps in the new host and snapshot. The lock gets a new
+    // token so a refresh already in flight can't write the old snapshot back, and
+    // acquiredTime 0 lets the next request refresh right away.
+    @Query(value = "{ 'uuid': ?0 }")
+    @Update("{ $pull: { 'competitors': { 'uuid': ?1 }, 'invitations': { 'userUuid': ?1 } }, $set: { 'host': ?2, 'snapshot': ?3, 'lock.threadId': ?4, 'lock.acquiredTime': ?5 } }")
+    long removeUserFromCompetition(UUID competitionId, String userUuid, User newHost,
+            CompetitionProgressSnapshot snapshot, String lockToken, long lockAcquiredTime);
+
+    // Same as removeUserFromCompetition, and cancels the competition, but only
+    // while it's still in a cancellable state.
+    @Query(value = "{ 'uuid': ?0, 'state': { $in: ?6 } }")
+    @Update("{ $pull: { 'competitors': { 'uuid': ?1 }, 'invitations': { 'userUuid': ?1 } }, $set: { 'host': ?2, 'snapshot': ?3, 'lock.threadId': ?4, 'lock.acquiredTime': ?5, 'state': ?7, 'cancellationReason': ?8 } }")
+    long removeUserAndCancel(UUID competitionId, String userUuid, User newHost,
+            CompetitionProgressSnapshot snapshot, String lockToken, long lockAcquiredTime,
+            Collection<CompetitionState> cancellableStates, CompetitionState cancel, String reason);
 }

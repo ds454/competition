@@ -43,6 +43,11 @@ public class CompetitionService {
             CompetitionState.NOT_STARTED,
             CompetitionState.RUNNING);
 
+    private static final EnumSet<CompetitionState> notStarted = EnumSet.of(CompetitionState.NOT_STARTED);
+
+    private static final String onePlayerReason = "Cannot have a competition with only one player";
+    private static final String hostDeletedReason = "The host deleted their account";
+
     private final CompetitionRepository compRepo;
 
     // Where game names and achievements come from
@@ -346,12 +351,120 @@ public class CompetitionService {
         // Cancel, not delete, the competition
         var response = compRepo.cancelCompetition(uuid, cancellable, CompetitionState.CANCELLED, null);
         if (response == 0) {
-            log.debug("Unable to cancel competition {} when we thought we could");
+            log.debug("Unable to cancel competition {} when we thought we could", uuid);
             return Optional.of(Problem.newBuilder().setProblem(ProblemType.ServerError)
                     .setMessage("Unable to cancel competition").build());
         }
 
         return Optional.empty();
+    }
+
+    /**
+     * Removes every trace of a user from competitions: hosting, competing,
+     * invitations and snapshots. Only returns a problem if something throws; a
+     * user in no competitions is a success. Safe to call again on failure.
+     */
+    public Optional<Problem> deleteUser(String userUuid) {
+        try {
+            var competitions = compRepo.findCompetitionsInvolvingUser(userUuid);
+            log.debug("Removing user {} from {} competitions", userUuid, competitions.size());
+
+            for (var competition : competitions)
+                removeUserFromCompetition(competition, userUuid);
+
+            return Optional.empty();
+        } catch (RuntimeException e) {
+            log.error("Failed to remove user {} from competitions", userUuid, e);
+            return Optional.of(Problem.newBuilder().setProblem(ProblemType.ServerError)
+                    .setMessage("Unable to delete user's competition data").build());
+        }
+    }
+
+    private void removeUserFromCompetition(Competition competition, String userUuid) {
+        var compId = competition.getUuid();
+
+        var remaining = competition.getCompetitors().stream()
+                .filter(user -> !user.getUuid().equals(userUuid))
+                .toList();
+
+        // Nobody left to keep it for
+        if (remaining.isEmpty()) {
+            log.debug("Competition {} has no competitors left, deleting it", compId);
+            compRepo.deleteById(compId);
+            return;
+        }
+
+        // Running and upcoming competitions get re-ranked. Ones that are over keep their
+        // results: everyone keeps their rank, even if that leaves a gap.
+        var active = cancellable.contains(competition.getState());
+        var snapshot = active
+                ? rerankWithoutUser(competition, userUuid, remaining)
+                : (competition.getSnapshot() == null ? null : competition.getSnapshot().withoutUser(userUuid));
+
+        // If they hosted it, the highest ranked player takes over. The snapshot can be
+        // missing players (accepting an invitation doesn't add them to it), so fall
+        // back to any remaining competitor.
+        var host = competition.getHost();
+        var hostDeleted = host == null || userUuid.equals(host.getUuid());
+        if (hostDeleted) {
+            host = (snapshot == null || snapshot.getProgress().isEmpty())
+                    ? remaining.get(0)
+                    : snapshot.getProgress().get(0).getUser();
+            log.debug("User {} is the new host of competition {}", host.getUuid(), compId);
+        }
+        host = new User(host);
+
+        // A new lock token makes any refresh already in flight drop its write
+        var lockToken = UUID.randomUUID().toString();
+
+        // A competition that hasn't started yet doesn't go ahead without its host.
+        // Only matches while it's still NOT_STARTED, so one that started in the
+        // meantime isn't cancelled for this reason.
+        if (hostDeleted && competition.getState() == CompetitionState.NOT_STARTED) {
+            log.debug("Host of competition {} deleted their account before it started, cancelling it", compId);
+            cancelWhileRemovingUser(compId, userUuid, host, snapshot, lockToken, notStarted, hostDeletedReason);
+            return;
+        }
+
+        if (active && remaining.size() == 1) {
+            log.debug("Competition {} would only have one player, cancelling it", compId);
+            cancelWhileRemovingUser(compId, userUuid, host, snapshot, lockToken, cancellable, onePlayerReason);
+            return;
+        }
+
+        var updated = compRepo.removeUserFromCompetition(compId, userUuid, host, snapshot, lockToken, 0L);
+        if (updated == 0)
+            log.debug("Competition {} was deleted before user {} could be removed from it", compId, userUuid);
+    }
+
+    private void cancelWhileRemovingUser(UUID compId, String userUuid, User host,
+            ds454.locomotive.competition.model.CompetitionProgressSnapshot snapshot, String lockToken,
+            EnumSet<CompetitionState> fromStates, String reason) {
+        var updated = compRepo.removeUserAndCancel(compId, userUuid, host, snapshot, lockToken, 0L,
+                fromStates, CompetitionState.CANCELLED, reason);
+        // The state changed between reading and writing. Throwing lets the caller
+        // retry, which reads it fresh.
+        if (updated == 0)
+            throw new IllegalStateException("Competition " + compId + " changed state while removing user");
+    }
+
+    // The snapshot without the user, re-ranked. If nobody else is in it yet, everyone
+    // remaining starts at zero, like a new competition.
+    private static ds454.locomotive.competition.model.CompetitionProgressSnapshot rerankWithoutUser(
+            Competition competition, String userUuid, List<User> remaining) {
+        var old = competition.getSnapshot();
+        var others = old == null
+                ? List.<ds454.locomotive.competition.model.UserCompetitionProgress>of()
+                : old.getProgress().stream()
+                        .filter(entry -> !entry.getUser().getUuid().equals(userUuid))
+                        .toList();
+
+        if (others.isEmpty())
+            return ds454.locomotive.competition.model.CompetitionProgressSnapshot.BuildEmpty(remaining,
+                    competition.getWinConditions());
+
+        // This constructor ranks
+        return new ds454.locomotive.competition.model.CompetitionProgressSnapshot(old.getTimestamp(), others);
     }
 
     private Optional<ProblemsList> getCompetitionProblems(MakeCompetitionRequest request) {

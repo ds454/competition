@@ -45,6 +45,18 @@ public class CompetitionProgressSnapshot {
         return empty;
     }
 
+    // Copy without the given user. Everyone else keeps their stored rank and order,
+    // so there can be a gap (e.g. no rank 1 if the user was first). The list may end
+    // up empty. For competitions whose results shouldn't change any more.
+    public CompetitionProgressSnapshot withoutUser(String userUuid) {
+        var copy = new CompetitionProgressSnapshot();
+        copy.timestamp = this.timestamp;
+        for (UserCompetitionProgress entry : this.progress)
+            if (!entry.getUser().getUuid().equals(userUuid))
+                copy.progress.add(new UserCompetitionProgress(entry));
+        return copy;
+    }
+
     // Ranks users
     private void rankProgress(Collection<UserCompetitionProgress> partialProgress) {
         if (partialProgress.isEmpty()) {
