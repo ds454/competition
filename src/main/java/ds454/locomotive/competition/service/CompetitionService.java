@@ -44,18 +44,18 @@ public class CompetitionService {
     // How long to wait on a single steam service call before giving up.
     private static final long steamDeadlineSec = Long.valueOf(System.getenv("STEAM_SERVICE_TIMEOUT_S"));
 
+    // How many seconds between competition refreshes
+    private static final long competitionRefreshPeriodSeconds = Long.valueOf(System.getenv("COMPETITION_REFRESH_PERIOD_S"));
+
     private static final int compNameMaxLen = Integer.valueOf(System.getenv("COMPETITION_NAME_MAX_LEN"));
     private static final int compMinLen = Integer.valueOf(System.getenv("COMPETITION_MIN_LEN_SEC"));
     private static final int compMaxLen = Integer.valueOf(System.getenv("COMPETITION_MAX_LEN_SEC"));
 
-    // 0 if a user can only accept competitions that have yet to start
-    // 1 if a user can accept competitions that have already started
-    private static final int acceptInvitationCondition = Integer.valueOf(System.getenv("ACCEPT_INVITATION_CONDITION"));
-
     // We can only cancel competitions that haven't started yet or are running. We
     // cannot cancel a competition that is finalizing, finished, or already
     // cancelled.
-    private static final EnumSet<CompetitionState> cancellable = EnumSet.of(CompetitionState.NOT_STARTED,
+    private static final EnumSet<CompetitionState> cancellable = EnumSet.of(
+            CompetitionState.NOT_STARTED,
             CompetitionState.RUNNING);
 
     private final CompetitionRepository compRepo;
@@ -196,6 +196,19 @@ public class CompetitionService {
         return grpcCompetitions;
     }
 
+    public Result<ds454.locomotive.generated.grpc.competition.CompetitionState, Problem> getCompetitionState(
+            String competitionId,
+            String requesterUuid) {
+        var repoComp = compRepo.getCompetitionState(UUID.fromString(competitionId), requesterUuid);
+
+        if (repoComp.isEmpty()) {
+            log.debug("Either the competition {} does not exist, or user {} is not able to see it.", competitionId, requesterUuid);
+            return new Result.Failure<>(Problem.newBuilder().setProblem(ProblemType.InsufficientPermissions).setMessage("Competition does not exist").build());
+        }
+
+        return new Result.Success<>(repoComp.get().getState());
+    }
+
     public Result<List<String>, Problem> getPendingInvitationsForCompetition(String requesterUuid,
             GetCompetitionPendingInvitationsRequest request) {
 
@@ -252,39 +265,25 @@ public class CompetitionService {
         }
 
         // Check that we can still accept the invitation
-        switch (acceptInvitationCondition) {
-            // 0 if a user can only accept competitions that have yet to start
-            case 0:
-                // If the competition has already started
-                if (competition.getStartTime() < now)
-                    return Optional.of(
-                            Problem.newBuilder().setProblem(ProblemType.CompetitionAlreadyStarted).build());
-                break;
+        // If the competition has already started
+        if (competition.getStartTime() < now)
+            return Optional.of(
+                    Problem.newBuilder().setProblem(ProblemType.CompetitionAlreadyStarted).build());
 
-            // 1 if a user can accept competitions that have already started, but not ended.
-            case 1:
-                if (competition.getEndTime() < now)
-                    return Optional.of(
-                            Problem.newBuilder().setProblem(ProblemType.CompetitionAlreadyEnded).build());
-                break;
-
-            default:
-                log.error("Invalid acceptInvitationCondition option. Must be 0 or 1.");
-                return Optional.of(Problem.newBuilder().setProblem(ProblemType.ServerError).build());
-        }
-
+        long documentsUpdated;
         switch (action) {
             // If we accept the invitation, remove the user from the invitations array and
             // place them in the competitors array.
             case Accept:
-                compRepo.acceptCompetitionInvitation(UUID.fromString(competitionId), inviteeUuid, inviteeSteamid);
-                return Optional.empty();
+                documentsUpdated = compRepo.acceptCompetitionInvitation(UUID.fromString(competitionId), inviteeUuid,
+                        inviteeSteamid);
+                break;
 
             // If we decline the invitation, just remove the user from the invitations
             // array.
             case Decline:
-                compRepo.declineCompetitionInvitation(UUID.fromString(competitionId), inviteeUuid);
-                return Optional.empty();
+                documentsUpdated = compRepo.declineCompetitionInvitation(UUID.fromString(competitionId), inviteeUuid);
+                break;
 
             default:
             case UNRECOGNIZED:
@@ -292,6 +291,12 @@ public class CompetitionService {
                 return Optional.of(Problem.newBuilder().setProblem(ProblemType.ServerError).build());
         }
 
+        if (documentsUpdated == 0) {
+            return Optional.of(Problem.newBuilder().setProblem(ProblemType.CompetitionAlreadyStarted)
+                    .setMessage("The competition has already started").build());
+        }
+
+        return Optional.empty();
     }
 
     public Optional<Problem> cancelCompetition(String competitionId, String userUuid) {
@@ -314,8 +319,8 @@ public class CompetitionService {
             return Optional.of(Problem.newBuilder().setProblem(ProblemType.InsufficientPermissions).build());
         }
 
-        // Check and make sure the competition is cancellable (either NOT_STARTED or
-        // RUNNING)
+        // Check and make sure the competition is cancellable, either NOT_STARTED or
+        // RUNNING. Using an EnumSet is speedy quick
         if (!cancellable.contains(competition.getState())) {
             log.debug("Competition {} is in the state {}, so is unable to be cancelled.", uuid.toString(),
                     competition.getState().toString());
@@ -323,7 +328,7 @@ public class CompetitionService {
                     .setMessage("It is too late to cancel the competition").build());
         }
 
-        // Delete/Cancel the competition
+        // Cancel, not delete, the competition
         var response = compRepo.cancelCompetition(uuid, cancellable, CompetitionState.CANCELLED, null);
         if (response == 0) {
             log.debug("Unable to cancel competition {} when we thought we could");
@@ -389,7 +394,7 @@ public class CompetitionService {
         return problems.getProblemsCount() == 0 ? Optional.empty() : Optional.of(problems.build());
     }
 
-    private Problem makeInvalidInput(String field, String message) {
+    private static Problem makeInvalidInput(String field, String message) {
         return Problem.newBuilder().setProblem(ProblemType.InvalidInput).setField(field).setMessage(message).build();
     }
 
@@ -456,7 +461,8 @@ public class CompetitionService {
                 .map(userProgress -> UserCompetitionProgress.newBuilder()
                         .setUserUuid(userProgress.getUser().getUuid())
                         .setProgressPercent(userProgress.getCompletionPercent())
-                        // The model stores achievements in a set, so sort by id to keep the order stable between responses.
+                        // The model stores achievements in a set, so sort by id to keep the order
+                        // stable between responses.
                         .addAllAchievementProgress(userProgress.getProgress().stream()
                                 .sorted(Comparator.comparing(achievement -> achievement.getAchievementId()))
                                 .map(achievement -> {
@@ -485,5 +491,12 @@ public class CompetitionService {
         }
 
         return builder.build();
+    }
+
+    private boolean tryLock(UUID competitionId, String requester, String threadId) {
+        var now = Instant.now().getEpochSecond();
+        var documentsUpdated = compRepo.tryLock(competitionId, requester, now - competitionRefreshPeriodSeconds, now, threadId);
+
+        return (documentsUpdated != 0);
     }
 }

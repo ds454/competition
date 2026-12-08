@@ -2,14 +2,11 @@ package ds454.locomotive.competition.model;
 
 import java.util.Objects;
 
-import org.springframework.data.mongodb.core.index.Indexed;
-
 import lombok.Getter;
 
 @Getter
 public class Achievement {
 
-    @Indexed
     private String achievementId;
 
     protected Achievement() {
