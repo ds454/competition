@@ -3,31 +3,22 @@ package ds454.locomotive.competition.service;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.EnumSet;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
-import ds454.locomotive.competition.grpc.CompManagedChannel;
+import ds454.locomotive.competition.game.GameCatalog;
+import ds454.locomotive.competition.game.GameInfo;
 import ds454.locomotive.competition.model.Competition;
 import ds454.locomotive.competition.model.CompetitionInvitation;
 import ds454.locomotive.competition.model.User;
 import ds454.locomotive.competition.repository.CompetitionRepository;
 import ds454.locomotive.competition.util.Result;
-import ds454.locomotive.generated.grpc.AchievementFromSteam;
-import ds454.locomotive.generated.grpc.GetAchievementsForGameAppIdRequest;
-import ds454.locomotive.generated.grpc.GetAchievementsForGameAppIdResponse;
-import ds454.locomotive.generated.grpc.GetGamesFromGameAppIdsRequest;
-import ds454.locomotive.generated.grpc.GetGamesFromGameAppIdsResponse;
-import ds454.locomotive.generated.grpc.SteamServiceGrpc;
 import ds454.locomotive.generated.grpc.competition.*;
 import ds454.locomotive.generated.grpc.problem.Problem;
 import ds454.locomotive.generated.grpc.problem.ProblemType;
@@ -36,14 +27,6 @@ import ds454.locomotive.generated.grpc.problem.ProblemsList;
 @Service
 public class CompetitionService {
     private static final Logger log = LoggerFactory.getLogger(CompetitionService.class);
-
-    // Future stub: each call returns immediately with a future, so several calls
-    // can be in flight at once.
-    private static final SteamServiceGrpc.SteamServiceFutureStub steamServiceAsync = SteamServiceGrpc
-            .newFutureStub(CompManagedChannel.ToSteamService.getManagedChannel());
-
-    // How long to wait on a single steam service call before giving up.
-    private static final long steamDeadlineSec = Long.valueOf(System.getenv("STEAM_SERVICE_TIMEOUT_S"));
 
     // How many seconds between competition refreshes
     private static final long competitionRefreshPeriodSeconds = Long
@@ -62,8 +45,12 @@ public class CompetitionService {
 
     private final CompetitionRepository compRepo;
 
-    public CompetitionService(CompetitionRepository compRepo) {
+    // Where game names and achievements come from
+    private final GameCatalog gameCatalog;
+
+    public CompetitionService(CompetitionRepository compRepo, GameCatalog gameCatalog) {
         this.compRepo = compRepo;
+        this.gameCatalog = gameCatalog;
     }
 
     public Result<ds454.locomotive.generated.grpc.competition.FullCompetition, ProblemsList> makeCompetition(
@@ -80,7 +67,6 @@ public class CompetitionService {
 
         var now = Instant.now().getEpochSecond();
 
-        log.debug("Loading game information from steam service...");
         long appId;
         try {
             appId = Long.parseLong(request.getGameId());
@@ -89,50 +75,13 @@ public class CompetitionService {
                     .addProblems(makeInvalidInput("game_id", "Game id must be a steam app id")).build());
         }
 
-        var gameFuture = steamServiceAsync
-                .withDeadlineAfter(steamDeadlineSec, TimeUnit.SECONDS)
-                .getGamesFromGameAppIds(GetGamesFromGameAppIdsRequest.newBuilder().addAppIds(appId).build());
-        var achievementsFuture = steamServiceAsync
-                .withDeadlineAfter(steamDeadlineSec, TimeUnit.SECONDS)
-                .getAchievementsForGameAppId(GetAchievementsForGameAppIdRequest.newBuilder().setAppId(appId).build());
-
-        GetGamesFromGameAppIdsResponse gameResponse;
-        GetAchievementsForGameAppIdResponse achievementsResponse;
-        try {
-            gameResponse = gameFuture.get();
-            achievementsResponse = achievementsFuture.get();
-        } catch (InterruptedException | ExecutionException e) {
-            if (e instanceof InterruptedException)
-                Thread.currentThread().interrupt();
-            log.error("Call to steam service failed", e instanceof ExecutionException ? e.getCause() : e);
-
-            // Shut all the calls down
-            gameFuture.cancel(true);
-            achievementsFuture.cancel(true);
-
-            return new Result.Failure<>(ProblemsList.newBuilder()
-                    .addProblems(Problem.newBuilder().setProblem(ProblemType.UnableToConnectToSteam)
-                            .setMessage("Unable to load the game from steam"))
-                    .build());
+        GameInfo game;
+        switch (gameCatalog.getGame(appId)) {
+            case Result.Success(GameInfo found) -> game = found;
+            case Result.Failure(Problem problem) -> {
+                return new Result.Failure<>(ProblemsList.newBuilder().addProblems(problem).build());
+            }
         }
-
-        if (gameResponse.getGamesCount() == 0) {
-            return new Result.Failure<>(ProblemsList.newBuilder()
-                    .addProblems(makeInvalidInput("game_id", "Incompatible game")).build());
-        }
-        var gameName = gameResponse.getGames(0).getName();
-        if (achievementsResponse.hasProblem()) {
-            return new Result.Failure<>(ProblemsList.newBuilder()
-                    .addProblems(achievementsResponse.getProblem()).build());
-        }
-
-        // Map game specific achievement ids to achivement data from steam
-        Map<String, AchievementFromSteam> steamAchievements = new HashMap<>(
-                achievementsResponse.getAchievments().getAchievementFromSteamCount());
-        for (var achievementFromSteam : achievementsResponse.getAchievments().getAchievementFromSteamList())
-            steamAchievements.put(achievementFromSteam.getAchievementName(), achievementFromSteam);
-
-        log.debug("Done");
 
         // Only the requested achievements become win conditions. Report every unknown
         // id at once.
@@ -140,15 +89,12 @@ public class CompetitionService {
         var problems = ProblemsList.newBuilder();
         var winConditions = new HashSet<ds454.locomotive.competition.model.GameAchievement>();
         for (String achievementId : request.getWinConditionsList().stream().distinct().toList()) {
-            var steamAchievement = steamAchievements.get(achievementId);
-            if (steamAchievement == null) {
+            var achievement = game.achievements().get(achievementId);
+            if (achievement == null) {
                 problems.addProblems(makeInvalidInput("win_conditions",
                         "This game does not have an achievement with id " + achievementId));
             } else {
-                winConditions.add(new ds454.locomotive.competition.model.GameAchievement(
-                        steamAchievement.getAchievementName(),
-                        steamAchievement.getAchievementDisplayName(),
-                        steamAchievement.getDescription()));
+                winConditions.add(achievement);
             }
         }
         if (problems.getProblemsCount() > 0) {
@@ -160,7 +106,7 @@ public class CompetitionService {
         var newCompetition = new ds454.locomotive.competition.model.Competition(
                 request.getName(),
                 request.getGameId(),
-                gameName,
+                game.name(),
                 new User(uuid, steamId),
                 request.getStartTime(),
                 request.getEndTime(),
@@ -185,25 +131,22 @@ public class CompetitionService {
     public Result<ds454.locomotive.generated.grpc.competition.CompetitionProgressSnapshot, Problem> getCompetitionProgress(
             String uuid,
             String requester) {
-        var compId = UUID.fromString(uuid);
+        var parsedId = parseCompetitionId(uuid);
+        if (parsedId.isEmpty())
+            return new Result.Failure<>(competitionDoesNotExist("id"));
+        var compId = parsedId.get();
+
         var threadId = UUID.randomUUID().toString();
-        var hasRefreshLock = tryLock(UUID.fromString(uuid), requester, threadId);
+        var hasRefreshLock = tryLock(compId, requester, threadId);
 
         // Someone else is refreshing the data, just return the current data
-        if (!hasRefreshLock) {
-            var fromRepo = compRepo.getCompetitionProgressSnapshot(compId, requester);
-            if (fromRepo.isEmpty())
-                return new Result.Failure<>(Problem.newBuilder().setProblem(ProblemType.CompetitionDoesNotExist)
-                        .setMessage("Competition does not exist").build());
-
-            return new Result.Success<>(modelToSnapshot(fromRepo.get().getSnapshot(), requester));
-        }
+        if (!hasRefreshLock)
+            return getStoredSnapshot(compId, requester);
 
         // We need to refresh the data
         var fromRepo = compRepo.getCompetitionWithoutSnapshot(compId, requester);
         if (fromRepo.isEmpty())
-            return new Result.Failure<>(Problem.newBuilder().setProblem(ProblemType.CompetitionDoesNotExist)
-                    .setMessage("Competition does not exist").build());
+            return new Result.Failure<>(competitionDoesNotExist("id"));
         var result = CompetitionProgressRefresher.getCompetitionProgressSnapshot(fromRepo.get());
 
         ds454.locomotive.competition.model.CompetitionProgressSnapshot newSnapshot;
@@ -215,11 +158,26 @@ public class CompetitionService {
                 newSnapshot = s;
             }
             case Result.Failure(Problem f) -> {
-                return new Result.Failure<>(f);
+                // The refresh failed, but the stored snapshot is still worth showing. Its
+                // timestamp tells the client how old it is. The lock is left alone, so the
+                // next refresh is tried once the period is up.
+                log.error("Refreshing competition {} failed, returning the stored snapshot instead: {} {}",
+                        compId, f.getProblem(), f.getMessage());
+                return getStoredSnapshot(compId, requester);
             }
         }
 
         return new Result.Success<>(modelToSnapshot(newSnapshot, requester));
+    }
+
+    // The snapshot as it's stored now, without refreshing it.
+    private Result<ds454.locomotive.generated.grpc.competition.CompetitionProgressSnapshot, Problem> getStoredSnapshot(
+            UUID compId, String requester) {
+        var fromRepo = compRepo.getCompetitionProgressSnapshot(compId, requester);
+        if (fromRepo.isEmpty())
+            return new Result.Failure<>(competitionDoesNotExist("id"));
+
+        return new Result.Success<>(modelToSnapshot(fromRepo.get().getSnapshot(), requester));
     }
 
     public List<ds454.locomotive.generated.grpc.competition.ShortCompetition> getCompetitions(String uuid,
@@ -244,13 +202,16 @@ public class CompetitionService {
     public Result<ds454.locomotive.generated.grpc.competition.CompetitionState, Problem> getCompetitionState(
             String competitionId,
             String requesterUuid) {
-        var repoComp = compRepo.getCompetitionState(UUID.fromString(competitionId), requesterUuid);
+        var compId = parseCompetitionId(competitionId);
+        if (compId.isEmpty())
+            return new Result.Failure<>(competitionDoesNotExist("competition_id"));
+
+        var repoComp = compRepo.getCompetitionState(compId.get(), requesterUuid);
 
         if (repoComp.isEmpty()) {
             log.debug("Either the competition {} does not exist, or user {} is not able to see it.", competitionId,
                     requesterUuid);
-            return new Result.Failure<>(Problem.newBuilder().setProblem(ProblemType.InsufficientPermissions)
-                    .setMessage("Competition does not exist").build());
+            return new Result.Failure<>(competitionDoesNotExist("competition_id"));
         }
 
         return new Result.Success<>(repoComp.get().getState());
@@ -260,10 +221,13 @@ public class CompetitionService {
             GetCompetitionPendingInvitationsRequest request) {
 
         // Make sure the competition exists
-        var repoCompetition = compRepo.findById(UUID.fromString(request.getCompetitionId()));
+        var compId = parseCompetitionId(request.getCompetitionId());
+        if (compId.isEmpty())
+            return new Result.Failure<>(competitionDoesNotExist("competition_id"));
+
+        var repoCompetition = compRepo.findById(compId.get());
         if (repoCompetition.isEmpty()) {
-            return new Result.Failure<>(Problem.newBuilder().setProblem(ProblemType.CompetitionDoesNotExist)
-                    .setField("competition_uuid").setMessage("This competition does not exist").build());
+            return new Result.Failure<>(competitionDoesNotExist("competition_id"));
         }
 
         // Make sure the requester is the host of the competition
@@ -297,10 +261,15 @@ public class CompetitionService {
         var now = Instant.now().getEpochSecond();
 
         // Get the competition
-        var repoCompetition = compRepo.findById(UUID.fromString(competitionId));
+        var parsedId = parseCompetitionId(competitionId);
+        if (parsedId.isEmpty())
+            return Optional.of(competitionDoesNotExist("competition_id"));
+        var compId = parsedId.get();
+
+        var repoCompetition = compRepo.findById(compId);
         if (repoCompetition.isEmpty()) {
             log.debug("Competition {} does not exist", competitionId);
-            return Optional.of(Problem.newBuilder().setProblem(ProblemType.CompetitionDoesNotExist).build());
+            return Optional.of(competitionDoesNotExist("competition_id"));
         }
         var competition = repoCompetition.get();
 
@@ -322,14 +291,14 @@ public class CompetitionService {
             // If we accept the invitation, remove the user from the invitations array and
             // place them in the competitors array.
             case Accept:
-                documentsUpdated = compRepo.acceptCompetitionInvitation(UUID.fromString(competitionId), inviteeUuid,
+                documentsUpdated = compRepo.acceptCompetitionInvitation(compId, inviteeUuid,
                         inviteeSteamid);
                 break;
 
             // If we decline the invitation, just remove the user from the invitations
             // array.
             case Decline:
-                documentsUpdated = compRepo.declineCompetitionInvitation(UUID.fromString(competitionId), inviteeUuid);
+                documentsUpdated = compRepo.declineCompetitionInvitation(compId, inviteeUuid);
                 break;
 
             default:
@@ -347,16 +316,15 @@ public class CompetitionService {
     }
 
     public Optional<Problem> cancelCompetition(String competitionId, String userUuid) {
-        UUID uuid;
-        try {
-            uuid = UUID.fromString(competitionId);
-        } catch (Exception ignore) {
-            return Optional.of(Problem.newBuilder().setProblem(ProblemType.ServerError).build());
-        }
+        var parsedId = parseCompetitionId(competitionId);
+        if (parsedId.isEmpty())
+            return Optional.of(competitionDoesNotExist("competition_id"));
+        var uuid = parsedId.get();
+
         var repoComp = compRepo.findById(uuid);
         if (repoComp.isEmpty()) {
             log.debug("Competition {} does not exist", competitionId);
-            return Optional.of(Problem.newBuilder().setProblem(ProblemType.CompetitionDoesNotExist).build());
+            return Optional.of(competitionDoesNotExist("competition_id"));
         }
         var competition = repoComp.get();
 
@@ -441,6 +409,22 @@ public class CompetitionService {
         return problems.getProblemsCount() == 0 ? Optional.empty() : Optional.of(problems.build());
     }
 
+    // Parses a competition id from a request. Empty if it isn't a uuid: such a
+    // competition can't exist, so callers report CompetitionDoesNotExist.
+    private static Optional<UUID> parseCompetitionId(String competitionId) {
+        try {
+            return Optional.of(UUID.fromString(competitionId));
+        } catch (IllegalArgumentException e) {
+            log.debug("Competition id {} is not a uuid", competitionId);
+            return Optional.empty();
+        }
+    }
+
+    private static Problem competitionDoesNotExist(String field) {
+        return Problem.newBuilder().setProblem(ProblemType.CompetitionDoesNotExist).setField(field)
+                .setMessage("Competition does not exist").build();
+    }
+
     private static Problem makeInvalidInput(String field, String message) {
         return Problem.newBuilder().setProblem(ProblemType.InvalidInput).setField(field).setMessage(message).build();
     }
@@ -509,6 +493,8 @@ public class CompetitionService {
         var usersProgress = snapshot.getProgress().stream()
                 .map(userProgress -> UserCompetitionProgress.newBuilder()
                         .setUserUuid(userProgress.getUser().getUuid())
+                        // Ties share a rank. Null only in data written before ranks existed.
+                        .setRank(userProgress.getRank() == null ? 0 : userProgress.getRank())
                         .setProgressPercent(userProgress.getCompletionPercent())
                         // Already in display order: UserCompetitionProgress sorts its list.
                         .addAllAchievementProgress(userProgress.getProgress().stream()

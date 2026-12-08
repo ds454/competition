@@ -32,7 +32,8 @@ public class UserAchievement extends Achievement implements Comparable<UserAchie
         var completedCompare = Boolean.compare(o.completed, this.completed);
         if (completedCompare != 0) return completedCompare;
 
-        var timeCompare = Long.compare(this.completionTime, o.completionTime);
+        // Most recently completed first
+        var timeCompare = Long.compare(o.completionTime, this.completionTime);
         if (timeCompare != 0) return timeCompare;
 
         return this.getAchievementId().compareTo(o.getAchievementId());

@@ -55,7 +55,9 @@ public interface CompetitionRepository extends MongoRepository<Competition, UUID
     @Update("{ $pull: {'invitations': {'userUuid': ?1} } }")
     long declineCompetitionInvitation(UUID competitionId, String inviteeUuid);
 
-    @Query(value = "{ 'uuid': ?0, 'invitations.userUuid': { $eq: ?1 }, 'state': { $in: [ 'NOT_STARTED' ] } }")
+    // Only matches if the invitee isn't already a competitor, so nobody can be in
+    // competitors twice (e.g. a host who invited themselves).
+    @Query(value = "{ 'uuid': ?0, 'invitations.userUuid': { $eq: ?1 }, 'competitors.uuid': { $ne: ?1 }, 'state': { $in: [ 'NOT_STARTED' ] } }")
     @Update("{ $pull: { 'invitations': {'userUuid': ?1}}, $push: {'competitors': {'uuid': ?1, 'steamid': ?2 } }}")
     long acceptCompetitionInvitation(UUID competitionId, String inviteeUuid, String inviteeSteamid);
 
