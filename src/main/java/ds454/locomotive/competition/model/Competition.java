@@ -1,6 +1,7 @@
 package ds454.locomotive.competition.model;
 
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.Objects;
 import java.util.Set;
@@ -16,7 +17,7 @@ import lombok.Setter;
 
 @Getter
 @Document(collection = "competitions")
-public class Competition {
+public class Competition implements Comparable<Competition> {
 
     @Id
     private UUID uuid;
@@ -42,7 +43,6 @@ public class Competition {
 
     private CompetitionProgressSnapshot snapshot;
 
-    private Long lastRefresh;
     private RefreshLock lock;
 
     protected Competition() {
@@ -84,7 +84,6 @@ public class Competition {
         // The competition has never been updated, so we make the lock available for
         // anyone.
         this.lock = new RefreshLock("", 0L);
-        this.lastRefresh = 0L;
     }
 
     @Override
@@ -95,5 +94,35 @@ public class Competition {
     @Override
     public int hashCode() {
         return Objects.hashCode(uuid);
+    }
+
+    // Display order. Only uses fields every competition has set, and that the short
+    // competition projection loads.
+    // 1. State: FINALIZING, RUNNING, NOT_STARTED, FINISHED, CANCELLED
+    // 2. Most recent end time first
+    // 3. Name, alphabetically, ignoring case
+    // 4. Id, so only the same competition compares as equal (consistent with equals)
+    private static final Comparator<Competition> DISPLAY_ORDER = Comparator
+            .comparingInt((Competition c) -> stateRank(c.getState()))
+            .thenComparing(Competition::getEndTime, Comparator.reverseOrder())
+            .thenComparing(Competition::getName, String.CASE_INSENSITIVE_ORDER)
+            .thenComparing(Competition::getUuid);
+
+    private static int stateRank(CompetitionState state) {
+        return switch (state) {
+            case FINALIZING -> 0;
+            case RUNNING -> 1;
+            case NOT_STARTED -> 2;
+            case FINISHED -> 3;
+            case CANCELLED -> 4;
+            // Proto's placeholder for a value this build doesn't know about
+            case UNRECOGNIZED -> 5;
+        };
+    }
+
+    // Safe for short competition objects
+    @Override
+    public int compareTo(Competition o) {
+        return DISPLAY_ORDER.compare(this, o);
     }
 }

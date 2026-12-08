@@ -25,11 +25,16 @@ public class UserAchievement extends Achievement implements Comparable<UserAchie
 
     @Override
     public int compareTo(UserAchievement o) {
-        if (this.completed == false && o.completed == false) return 0;
+        if (this.completed == false && o.completed == false) {
+            return this.getAchievementId().compareTo(o.getAchievementId());
+        }
 
-        var completedCompare = Boolean.compare(this.completed, o.completed);
+        var completedCompare = Boolean.compare(o.completed, this.completed);
         if (completedCompare != 0) return completedCompare;
 
-        return Long.compare(this.completionTime, o.completionTime);
+        var timeCompare = Long.compare(this.completionTime, o.completionTime);
+        if (timeCompare != 0) return timeCompare;
+
+        return this.getAchievementId().compareTo(o.getAchievementId());
     }
 }

@@ -10,13 +10,16 @@ import lombok.Getter;
 @Getter
 public class CompetitionProgressSnapshot {
 
+    private Long timestamp;
+
     // Sorted by rank
     private List<UserCompetitionProgress> progress = new ArrayList<>();
 
     protected CompetitionProgressSnapshot() {
     }
 
-    public CompetitionProgressSnapshot(Collection<UserCompetitionProgress> userProgress) {
+    public CompetitionProgressSnapshot(Long timestamp, Collection<UserCompetitionProgress> userProgress) {
+        this.timestamp = timestamp;
         rankProgress(userProgress);
     }
 
@@ -24,6 +27,7 @@ public class CompetitionProgressSnapshot {
         progress = new ArrayList<>(other.progress.size());
         for (UserCompetitionProgress fromOther : other.progress)
             progress.add(new UserCompetitionProgress(fromOther));
+        this.timestamp = other.timestamp;
     }
 
     // Snapshot for a competition that hasn't been refreshed yet: every user has every win condition
@@ -37,7 +41,7 @@ public class CompetitionProgressSnapshot {
 
             zeroProgress.add(new UserCompetitionProgress(user, notCompleted, null));
         }
-        var empty = new CompetitionProgressSnapshot(zeroProgress);
+        var empty = new CompetitionProgressSnapshot(0L, zeroProgress);
         return empty;
     }
 

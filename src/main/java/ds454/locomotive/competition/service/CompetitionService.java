@@ -1,7 +1,7 @@
 package ds454.locomotive.competition.service;
 
 import java.time.Instant;
-import java.util.Comparator;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -17,6 +17,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import ds454.locomotive.competition.grpc.CompManagedChannel;
+import ds454.locomotive.competition.model.Competition;
 import ds454.locomotive.competition.model.CompetitionInvitation;
 import ds454.locomotive.competition.model.User;
 import ds454.locomotive.competition.repository.CompetitionRepository;
@@ -45,7 +46,8 @@ public class CompetitionService {
     private static final long steamDeadlineSec = Long.valueOf(System.getenv("STEAM_SERVICE_TIMEOUT_S"));
 
     // How many seconds between competition refreshes
-    private static final long competitionRefreshPeriodSeconds = Long.valueOf(System.getenv("COMPETITION_REFRESH_PERIOD_S"));
+    private static final long competitionRefreshPeriodSeconds = Long
+            .valueOf(System.getenv("COMPETITION_REFRESH_PERIOD_S"));
 
     private static final int compNameMaxLen = Integer.valueOf(System.getenv("COMPETITION_NAME_MAX_LEN"));
     private static final int compMinLen = Integer.valueOf(System.getenv("COMPETITION_MIN_LEN_SEC"));
@@ -180,11 +182,54 @@ public class CompetitionService {
         return new Result.Success<>(result);
     }
 
+    public Result<ds454.locomotive.generated.grpc.competition.CompetitionProgressSnapshot, Problem> getCompetitionProgress(
+            String uuid,
+            String requester) {
+        var compId = UUID.fromString(uuid);
+        var threadId = UUID.randomUUID().toString();
+        var hasRefreshLock = tryLock(UUID.fromString(uuid), requester, threadId);
+
+        // Someone else is refreshing the data, just return the current data
+        if (!hasRefreshLock) {
+            var fromRepo = compRepo.getCompetitionProgressSnapshot(compId, requester);
+            if (fromRepo.isEmpty())
+                return new Result.Failure<>(Problem.newBuilder().setProblem(ProblemType.CompetitionDoesNotExist)
+                        .setMessage("Competition does not exist").build());
+
+            return new Result.Success<>(modelToSnapshot(fromRepo.get().getSnapshot(), requester));
+        }
+
+        // We need to refresh the data
+        var fromRepo = compRepo.getCompetitionWithoutSnapshot(compId, requester);
+        if (fromRepo.isEmpty())
+            return new Result.Failure<>(Problem.newBuilder().setProblem(ProblemType.CompetitionDoesNotExist)
+                    .setMessage("Competition does not exist").build());
+        var result = CompetitionProgressRefresher.getCompetitionProgressSnapshot(fromRepo.get());
+
+        ds454.locomotive.competition.model.CompetitionProgressSnapshot newSnapshot;
+        switch (result) {
+            case Result.Success(ds454.locomotive.competition.model.CompetitionProgressSnapshot s) -> {
+                // The repo query takes care of making sure this is the most up to date version
+                // by using the thread id
+                compRepo.updateCompetitionSnapshot(compId, requester, threadId, s);
+                newSnapshot = s;
+            }
+            case Result.Failure(Problem f) -> {
+                return new Result.Failure<>(f);
+            }
+        }
+
+        return new Result.Success<>(modelToSnapshot(newSnapshot, requester));
+    }
+
     public List<ds454.locomotive.generated.grpc.competition.ShortCompetition> getCompetitions(String uuid,
             GetCompetitionsRequest request) {
         log.debug("Getting competitions for user {}", uuid);
 
         List<ds454.locomotive.competition.model.Competition> modelCompetitions = compRepo.findByCompetitorsUuid(uuid);
+
+        // Sort it so it's already in the right order for frontend
+        Collections.sort(modelCompetitions);
 
         if (modelCompetitions.isEmpty())
             log.debug("User {} is not in any competitions", uuid);
@@ -202,8 +247,10 @@ public class CompetitionService {
         var repoComp = compRepo.getCompetitionState(UUID.fromString(competitionId), requesterUuid);
 
         if (repoComp.isEmpty()) {
-            log.debug("Either the competition {} does not exist, or user {} is not able to see it.", competitionId, requesterUuid);
-            return new Result.Failure<>(Problem.newBuilder().setProblem(ProblemType.InsufficientPermissions).setMessage("Competition does not exist").build());
+            log.debug("Either the competition {} does not exist, or user {} is not able to see it.", competitionId,
+                    requesterUuid);
+            return new Result.Failure<>(Problem.newBuilder().setProblem(ProblemType.InsufficientPermissions)
+                    .setMessage("Competition does not exist").build());
         }
 
         return new Result.Success<>(repoComp.get().getState());
@@ -452,19 +499,19 @@ public class CompetitionService {
         return partial.build();
     }
 
-    private static ds454.locomotive.generated.grpc.competition.CompetitionProgressSnapshot extractCompetitionProgressSnapshot(
-            ds454.locomotive.competition.model.Competition comp, String requester) {
-
-        var snapshot = comp.getSnapshot();
+    // Converts a model snapshot to the grpc one: everyone's ranked progress, the
+    // refresh time,
+    // and the requester's own progress in your_progress (left unset if they aren't
+    // in it).
+    private static ds454.locomotive.generated.grpc.competition.CompetitionProgressSnapshot modelToSnapshot(
+            ds454.locomotive.competition.model.CompetitionProgressSnapshot snapshot, String requester) {
 
         var usersProgress = snapshot.getProgress().stream()
                 .map(userProgress -> UserCompetitionProgress.newBuilder()
                         .setUserUuid(userProgress.getUser().getUuid())
                         .setProgressPercent(userProgress.getCompletionPercent())
-                        // The model stores achievements in a set, so sort by id to keep the order
-                        // stable between responses.
+                        // Already in display order: UserCompetitionProgress sorts its list.
                         .addAllAchievementProgress(userProgress.getProgress().stream()
-                                .sorted(Comparator.comparing(achievement -> achievement.getAchievementId()))
                                 .map(achievement -> {
                                     var achievementBuilder = UserCompetitionAchievement.newBuilder()
                                             .setAchievementId(achievement.getAchievementId())
@@ -481,6 +528,7 @@ public class CompetitionService {
 
         var builder = CompetitionProgressSnapshot
                 .newBuilder()
+                .setTimestamp(snapshot.getTimestamp())
                 .addAllUsersProgress(usersProgress);
 
         for (var userProgress : usersProgress) {
@@ -493,9 +541,16 @@ public class CompetitionService {
         return builder.build();
     }
 
+    // The competition's stored snapshot as the requester sees it.
+    private static ds454.locomotive.generated.grpc.competition.CompetitionProgressSnapshot extractCompetitionProgressSnapshot(
+            ds454.locomotive.competition.model.Competition comp, String requester) {
+        return modelToSnapshot(comp.getSnapshot(), requester);
+    }
+
     private boolean tryLock(UUID competitionId, String requester, String threadId) {
         var now = Instant.now().getEpochSecond();
-        var documentsUpdated = compRepo.tryLock(competitionId, requester, now - competitionRefreshPeriodSeconds, now, threadId);
+        var documentsUpdated = compRepo.tryLock(competitionId, requester, now - competitionRefreshPeriodSeconds, now,
+                threadId);
 
         return (documentsUpdated != 0);
     }

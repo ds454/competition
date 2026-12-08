@@ -17,38 +17,38 @@ import ds454.locomotive.generated.grpc.competition.CompetitionState;
 @Repository
 public interface CompetitionRepository extends MongoRepository<Competition, UUID> {
 
-    String shortCompetitionFields = "{ 'name': 1, 'gameName': 1, 'startTime': 1, 'endTime': 1, 'state': 1, 'winConditions': 1 }";
-    String competitionProgressSnapshot = "{ 'snapshot': 1 }";
+    String justShortCompetitionFields = "{ 'name': 1, 'gameName': 1, 'startTime': 1, 'endTime': 1, 'state': 1, 'winConditions': 1 }";
+    String justCompetitionProgressSnapshot = "{ 'snapshot': 1 }";
     String allButCompetitionProgressSnapshot = "{ 'snapshot': 0 }";
-    String stateField = "{ 'state': 1 }";
+    String justStateField = "{ 'state': 1 }";
 
-    @Query(fields = shortCompetitionFields)
+    @Query(fields = justShortCompetitionFields)
     List<Competition> findByCompetitorsUuid(String userUuid);
 
     @Query(value = "{ 'uuid': ?0, 'competitors.uuid': ?1, 'state': 'RUNNING', 'lock.acquiredTime': { $lt: ?2 } }")
     @Update("{ $set: { 'lock.acquiredTime': ?3, 'lock.threadId': ?4 } }")
     long tryLock(UUID uuid, String requester, long expiredBefore, long now, String token);
 
-    @Query(value = "{ 'uuid': ?0, 'competitors.uuid': ?1 }", fields = competitionProgressSnapshot)
+    @Query(value = "{ 'uuid': ?0, 'competitors.uuid': ?1 }", fields = justCompetitionProgressSnapshot)
     Optional<Competition> getCompetitionProgressSnapshot(UUID uuid, String requester);
 
     @Query(value = "{ 'uuid': ?0, 'competitors.uuid': ?1 }", fields = allButCompetitionProgressSnapshot)
     Optional<Competition> getCompetitionWithoutSnapshot(UUID uuid, String requester);
 
-    @Query(value = "{ 'uuid': ?0, 'competitors.uuid': ?1, 'lock.threadId': ?2 }")
-    @Update("{ $set: { 'snapshot': ?3, 'lastRefresh': ?4 } }")
-    long updateCompetitionSnapshot(UUID uuid, String requester, String threadId, CompetitionProgressSnapshot snapshot, long now);
+    @Query(value = "{ 'uuid': ?0, 'competitors.uuid': ?1, 'lock.threadId': ?2, 'state': 'RUNNING' }")
+    @Update("{ $set: { 'snapshot': ?3 } }")
+    long updateCompetitionSnapshot(UUID uuid, String requester, String threadId, CompetitionProgressSnapshot snapshot);
 
     // Returns full competition
     @Query(value = "{ 'uuid': ?0, 'competitors.uuid': ?1 }")
     Optional<Competition> findByUuid(UUID uuid, String requester);
 
     // Just returns the competition state field
-    @Query(value = "{ 'uuid': ?0, $or: [ { 'invitations.userUuid': ?1 }, { 'competitors.uuid': ?1 } ] }", fields = stateField)
+    @Query(value = "{ 'uuid': ?0, $or: [ { 'invitations.userUuid': ?1 }, { 'competitors.uuid': ?1 } ] }", fields = justStateField)
     Optional<Competition> getCompetitionState(UUID competitionId, String requester);
 
     // Returns fields for ShortCompetition
-    @Query(value = "{ 'invitations.userUuid': { $eq: ?0 } }", fields = shortCompetitionFields)
+    @Query(value = "{ 'invitations.userUuid': { $eq: ?0 } }", fields = justShortCompetitionFields)
     List<Competition> getInvitations(String userUuid);
 
     @Query(value = "{ 'uuid': ?0, 'state': { $in: [ 'NOT_STARTED' ] } }")

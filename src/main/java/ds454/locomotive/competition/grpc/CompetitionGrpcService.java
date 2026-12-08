@@ -67,7 +67,8 @@ public class CompetitionGrpcService extends CompetitionServiceGrpc.CompetitionSe
         var result = GetCompetitionPendingInvitationsResponse.newBuilder();
         var svcResult = compService.getPendingInvitationsForCompetition(HeaderInterceptor.UserUuid.get(), request);
         switch (svcResult) {
-            case Result.Success(List<String> pendingInvites) -> result.setPendingInvitations(PendingCompetitionInvitations.newBuilder().addAllUserUuid(pendingInvites).build());
+            case Result.Success(List<String> pendingInvites) -> result.setPendingInvitations(
+                    PendingCompetitionInvitations.newBuilder().addAllUserUuid(pendingInvites).build());
             case Result.Failure(Problem problem) -> result.setProblem(problem);
         }
 
@@ -153,9 +154,19 @@ public class CompetitionGrpcService extends CompetitionServiceGrpc.CompetitionSe
     public void getCompetitionProgress(GetCompetitionProgressRequest request,
             StreamObserver<GetCompetitionProgressResponse> responseObserver) {
         log.debug("Received getCompetitionProgress request");
+        var result = GetCompetitionProgressResponse.newBuilder();
 
-        // TODO: implement. Falls back to UNIMPLEMENTED until then.
-        super.getCompetitionProgress(request, responseObserver);
+        var svcResult = compService.getCompetitionProgress(
+                request.getId(),
+                HeaderInterceptor.UserUuid.get());
+
+        switch (svcResult) {
+            case Result.Success(CompetitionProgressSnapshot s) -> result.setProgress(s);
+            case Result.Failure(Problem p) -> result.setProblem(p);
+        }
+
+        responseObserver.onNext(result.build());
+        responseObserver.onCompleted();
     }
 
     @Override

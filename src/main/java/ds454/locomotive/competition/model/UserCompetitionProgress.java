@@ -1,6 +1,8 @@
 package ds454.locomotive.competition.model;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 
 import lombok.Getter;
@@ -22,7 +24,7 @@ public class UserCompetitionProgress implements Comparable<UserCompetitionProgre
     protected UserCompetitionProgress() {
     }
 
-    public UserCompetitionProgress(User user, List<UserAchievement> progress, Integer rank) {
+    public UserCompetitionProgress(User user, Collection<UserAchievement> progress, Integer rank) {
         this.user = new User(user);
         this.mostRecentAchievementCompletionTime = 0L;
 
@@ -41,6 +43,7 @@ public class UserCompetitionProgress implements Comparable<UserCompetitionProgre
         else this.completionPercent = (float)achieved / (float)progress.size();
 
         this.progress.addAll(progress);
+        Collections.sort(this.progress);
 
         this.rank = rank;
     }
