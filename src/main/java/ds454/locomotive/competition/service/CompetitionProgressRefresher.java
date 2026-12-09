@@ -22,6 +22,8 @@ import ds454.locomotive.competition.model.UserCompetitionProgress;
 import ds454.locomotive.competition.util.Result;
 import ds454.locomotive.generated.grpc.GetUserAchievementsForGameAppIdRequest;
 import ds454.locomotive.generated.grpc.GetUserAchievementsForGameAppIdResponse;
+import ds454.locomotive.generated.grpc.GetUserInformationFromSteamIdRequest;
+import ds454.locomotive.generated.grpc.GetUserInformationFromSteamIdResponse;
 import ds454.locomotive.generated.grpc.SteamServiceGrpc;
 import ds454.locomotive.generated.grpc.UserAchievementForGameAppId;
 import ds454.locomotive.generated.grpc.problem.Problem;
@@ -51,12 +53,19 @@ public class CompetitionProgressRefresher {
             ListenableFuture<GetUserAchievementsForGameAppIdResponse> progressFuture) {
     }
 
+    private final record UserToInfoReq(
+            User user,
+            ListenableFuture<GetUserInformationFromSteamIdResponse> infoFuture) {
+    }
+
     /**
      * Builds a fresh snapshot from steam. Expects a competition with at least its
      * gameId, competitors, win conditions, start time and end time loaded.
      *
      * A user steam service can't reach steam for keeps their progress from the
-     * stored snapshot, so an outage never wipes progress out. Fails, so nothing
+     * stored snapshot, so an outage never wipes progress out. Steam service
+     * reports a private or deleted account the same way, so those users' accounts
+     * are looked up first, and a private or deleted one counts as no progress. Fails, so nothing
      * gets saved, if steam service can't be reached or steam can't be reached for
      * any user. A user steam returns any other problem for (e.g. a private
      * profile) is counted as having no progress, so one user can't block the
@@ -90,7 +99,7 @@ public class CompetitionProgressRefresher {
 
         // Wait for every response, then build each user's progress
         var usersProgress = new ArrayList<UserCompetitionProgress>(requests.size());
-        var unreachable = new ArrayList<User>();
+        List<User> unreachable = new ArrayList<>();
         try {
             for (var request : requests) {
                 var response = request.progressFuture().get();
@@ -114,6 +123,11 @@ public class CompetitionProgressRefresher {
                     .setMessage("Unable to load achievement progress from steam")
                     .build());
         }
+
+        // Steam service can't tell an outage from a private or deleted account when
+        // loading achievements, so ask about the account. Done after the achievement
+        // calls so it only costs anything when something already went wrong.
+        unreachable = withoutUnreadableAccounts(competition, unreachable, usersProgress);
 
         // Nothing new came from steam, so the stored snapshot is still the latest
         if (usersProgress.isEmpty()) {
@@ -141,6 +155,63 @@ public class CompetitionProgressRefresher {
         var snapshot = new CompetitionProgressSnapshot(now, usersProgress);
         log.debug("Refreshed competition {}", competition.getUuid());
         return new Result.Success<>(snapshot);
+    }
+
+    /**
+     * Looks up the account of every user achievements couldn't be loaded for, in
+     * parallel. A private or deleted account (steam answered, so steam isn't down)
+     * gets no progress, added to usersProgress. Returns the users still unreachable:
+     * the account is public, or it couldn't be looked up either.
+     */
+    private static List<User> withoutUnreadableAccounts(
+            Competition competition, List<User> unreachable, List<UserCompetitionProgress> usersProgress) {
+        if (unreachable.isEmpty())
+            return unreachable;
+
+        var checks = new ArrayList<UserToInfoReq>(unreachable.size());
+        for (User user : unreachable) {
+            var check = steamServiceAsync
+                    .withDeadlineAfter(steamDeadlineSec, TimeUnit.SECONDS)
+                    .getUserInformationFromSteamId(
+                            GetUserInformationFromSteamIdRequest
+                                    .newBuilder()
+                                    .setSteamId(user.getSteamid())
+                                    .build());
+            checks.add(new UserToInfoReq(user, check));
+        }
+
+        var stillUnreachable = new ArrayList<User>(unreachable.size());
+        for (var check : checks) {
+            var accountProblem = unreadableAccountProblem(competition, check);
+            if (accountProblem == null) {
+                stillUnreachable.add(check.user());
+                continue;
+            }
+
+            usersProgress.add(buildUserProgress(competition, check.user(),
+                    GetUserAchievementsForGameAppIdResponse.newBuilder().setProblem(accountProblem).build()));
+        }
+        return stillUnreachable;
+    }
+
+    // The problem if the user's steam account is private or doesn't exist, otherwise null
+    private static Problem unreadableAccountProblem(Competition competition, UserToInfoReq check) {
+        try {
+            var response = check.infoFuture().get();
+            if (!response.hasProblem())
+                return null;
+
+            var type = response.getProblem().getProblem();
+            if (type == ProblemType.SteamAccountIsPrivate || type == ProblemType.InvalidSteamID)
+                return response.getProblem();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            check.infoFuture().cancel(true);
+        } catch (ExecutionException e) {
+            log.warn("Unable to look up the steam account of user {} in competition {}: {}",
+                    check.user().getUuid(), competition.getUuid(), e.getCause().toString());
+        }
+        return null;
     }
 
     /**
