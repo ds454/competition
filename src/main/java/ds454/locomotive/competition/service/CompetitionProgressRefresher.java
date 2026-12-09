@@ -6,6 +6,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -54,11 +55,18 @@ public class CompetitionProgressRefresher {
      * Builds a fresh snapshot from steam. Expects a competition with at least its
      * gameId, competitors, win conditions, start time and end time loaded.
      *
-     * Fails only if steam couldn't be reached. A user steam returns a problem for
-     * (e.g. a private profile) is counted as having no progress instead, so one
-     * user can't block the whole competition from refreshing.
+     * A user steam service can't reach steam for keeps their progress from the
+     * stored snapshot, so an outage never wipes progress out. Fails, so nothing
+     * gets saved, if steam service can't be reached or steam can't be reached for
+     * any user. A user steam returns any other problem for (e.g. a private
+     * profile) is counted as having no progress, so one user can't block the
+     * whole competition from refreshing.
+     *
+     * @param storedSnapshot the snapshot being replaced. Only loaded when a user
+     *                       needs it.
      */
-    public static Result<CompetitionProgressSnapshot, Problem> getCompetitionProgressSnapshot(Competition competition) {
+    public static Result<CompetitionProgressSnapshot, Problem> getCompetitionProgressSnapshot(
+            Competition competition, Supplier<CompetitionProgressSnapshot> storedSnapshot) {
         log.debug("Refreshing competition {}...", competition.getUuid());
 
         var requests = new ArrayList<UserToAchReq>(competition.getCompetitors().size());
@@ -82,10 +90,14 @@ public class CompetitionProgressRefresher {
 
         // Wait for every response, then build each user's progress
         var usersProgress = new ArrayList<UserCompetitionProgress>(requests.size());
+        var unreachable = new ArrayList<User>();
         try {
             for (var request : requests) {
                 var response = request.progressFuture().get();
-                usersProgress.add(buildUserProgress(competition, request.user(), response));
+                if (response.hasProblem() && response.getProblem().getProblem() == ProblemType.UnableToConnectToSteam)
+                    unreachable.add(request.user());
+                else
+                    usersProgress.add(buildUserProgress(competition, request.user(), response));
             }
         } catch (InterruptedException | ExecutionException e) {
             if (e instanceof InterruptedException)
@@ -103,12 +115,50 @@ public class CompetitionProgressRefresher {
                     .build());
         }
 
+        // Nothing new came from steam, so the stored snapshot is still the latest
+        if (usersProgress.isEmpty()) {
+            log.warn("Steam couldn't be reached for any user in competition {}, keeping the stored snapshot",
+                    competition.getUuid());
+            return new Result.Failure<>(Problem
+                    .newBuilder()
+                    .setProblem(ProblemType.UnableToConnectToSteam)
+                    .setMessage("Unable to load achievement progress from steam")
+                    .build());
+        }
+
+        if (!unreachable.isEmpty()) {
+            var stored = storedSnapshot.get();
+            for (User user : unreachable) {
+                log.warn("Steam couldn't be reached for user {} in competition {}, keeping their stored progress",
+                        user.getUuid(), competition.getUuid());
+                usersProgress.add(storedUserProgress(competition, user, stored));
+            }
+        }
+
         var now = Instant.now().getEpochSecond();
 
         // Ranks the users
         var snapshot = new CompetitionProgressSnapshot(now, usersProgress);
         log.debug("Refreshed competition {}", competition.getUuid());
         return new Result.Success<>(snapshot);
+    }
+
+    /**
+     * A user's progress as the stored snapshot has it. A user it doesn't have (or
+     * no stored snapshot) gets no progress, like a new competition's snapshot.
+     */
+    private static UserCompetitionProgress storedUserProgress(
+            Competition competition, User user, CompetitionProgressSnapshot stored) {
+        if (stored != null) {
+            for (var entry : stored.getProgress())
+                if (entry.getUser().getUuid().equals(user.getUuid()))
+                    return new UserCompetitionProgress(user, entry.getProgress(), null);
+        }
+
+        List<UserAchievement> none = new ArrayList<>(competition.getWinConditions().size());
+        for (var winCondition : competition.getWinConditions())
+            none.add(new UserAchievement(winCondition.getAchievementId(), false, null));
+        return new UserCompetitionProgress(user, none, null);
     }
 
     /**

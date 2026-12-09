@@ -152,7 +152,10 @@ public class CompetitionService {
         var fromRepo = compRepo.getCompetitionWithoutSnapshot(compId, requester);
         if (fromRepo.isEmpty())
             return new Result.Failure<>(competitionDoesNotExist("id"));
-        var result = CompetitionProgressRefresher.getCompetitionProgressSnapshot(fromRepo.get());
+        var result = CompetitionProgressRefresher.getCompetitionProgressSnapshot(fromRepo.get(),
+                () -> compRepo.getCompetitionProgressSnapshot(compId, requester)
+                        .map(ds454.locomotive.competition.model.Competition::getSnapshot)
+                        .orElse(null));
 
         ds454.locomotive.competition.model.CompetitionProgressSnapshot newSnapshot;
         switch (result) {
