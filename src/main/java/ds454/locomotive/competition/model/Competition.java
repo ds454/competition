@@ -99,14 +99,28 @@ public class Competition implements Comparable<Competition> {
     // Display order. Only uses fields every competition has set, and that the short
     // competition projection loads.
     // 1. State: FINALIZING, RUNNING, NOT_STARTED, FINISHED, CANCELLED
-    // 2. Most recent end time first
+    // 2. Time, depending on state (see timeKey):
+    //    - NOT_STARTED: soonest start time first
+    //    - RUNNING: soonest end time first
+    //    - Everything else: most recent end time first
     // 3. Name, alphabetically, ignoring case
     // 4. Id, so only the same competition compares as equal (consistent with equals)
     private static final Comparator<Competition> DISPLAY_ORDER = Comparator
             .comparingInt((Competition c) -> stateRank(c.getState()))
-            .thenComparing(Competition::getEndTime, Comparator.reverseOrder())
+            .thenComparingLong(Competition::timeKey)
             .thenComparing(Competition::getName, String.CASE_INSENSITIVE_ORDER)
             .thenComparing(Competition::getUuid);
+
+    // Sort key for step 2, smaller first. Only compared between competitions in the
+    // same state, so each state can use its own time.
+    private static long timeKey(Competition c) {
+        return switch (c.getState()) {
+            case NOT_STARTED -> c.getStartTime();
+            case RUNNING -> c.getEndTime();
+            // Negated so the most recent end time comes first
+            default -> -c.getEndTime();
+        };
+    }
 
     private static int stateRank(CompetitionState state) {
         return switch (state) {

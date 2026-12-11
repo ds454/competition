@@ -258,6 +258,9 @@ public class CompetitionService {
         var competitions = compRepo.getInvitations(requesterUuid);
         log.debug("User {} has {} invitations", requesterUuid, competitions.size());
 
+        // Same order as getCompetitions, so the frontend doesn't have to sort
+        Collections.sort(competitions);
+
         var grpcCompetitions = competitions.stream().map(CompetitionService::modelToShortCompetition).toList();
 
         return grpcCompetitions;
