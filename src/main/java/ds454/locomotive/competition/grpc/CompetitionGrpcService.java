@@ -161,7 +161,7 @@ public class CompetitionGrpcService extends CompetitionServiceGrpc.CompetitionSe
                 HeaderInterceptor.UserUuid.get());
 
         switch (svcResult) {
-            case Result.Success(CompetitionProgressSnapshot s) -> result.setProgress(s);
+            case Result.Success(FullCompetition c) -> result.setProgress(c);
             case Result.Failure(Problem p) -> result.setProblem(p);
         }
 

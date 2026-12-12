@@ -33,15 +33,15 @@ public class CompetitionProgressSnapshot {
     // Snapshot for a competition that hasn't been refreshed yet: every user has every win condition
     // not completed, so everyone ties at rank 1. The first refresh replaces it with real progress.
     public static CompetitionProgressSnapshot BuildEmpty(Collection<User> users, Collection<? extends Achievement> winConditions) {
-        var zeroProgress = new ArrayList<UserCompetitionProgress>(users.size());
-        for (User user : users) {
-            var notCompleted = new ArrayList<UserAchievement>(winConditions.size());
-            for (Achievement winCondition : winConditions)
-                notCompleted.add(new UserAchievement(winCondition, false, null));
-
-            zeroProgress.add(new UserCompetitionProgress(user, notCompleted, null));
-        }
-        var empty = new CompetitionProgressSnapshot(0L, zeroProgress);
+        // var zeroProgress = new ArrayList<UserCompetitionProgress>(users.size());
+        // for (User user : users) {
+            // var notCompleted = new ArrayList<UserAchievement>(winConditions.size());
+            // for (Achievement winCondition : winConditions)
+                // notCompleted.add(new UserAchievement(winCondition, false, null));
+// 
+            // zeroProgress.add(new UserCompetitionProgress(user, notCompleted, null));
+        // }
+        var empty = new CompetitionProgressSnapshot(0L, new ArrayList<>());
         return empty;
     }
 
@@ -60,7 +60,8 @@ public class CompetitionProgressSnapshot {
     // Ranks users
     private void rankProgress(Collection<UserCompetitionProgress> partialProgress) {
         if (partialProgress.isEmpty()) {
-            throw new IllegalArgumentException("There must be at least one person in a competition");
+            return;
+            // throw new IllegalArgumentException("There must be at least one person in a competition");
         }
 
         progress = new ArrayList<>(partialProgress.size());

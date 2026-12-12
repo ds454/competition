@@ -45,6 +45,12 @@ public class CompetitionService {
 
     private static final EnumSet<CompetitionState> notStarted = EnumSet.of(CompetitionState.NOT_STARTED);
 
+    // FullCompetition only carries a snapshot in these states.
+    private static final EnumSet<CompetitionState> hasSnapshot = EnumSet.of(
+            CompetitionState.RUNNING,
+            CompetitionState.FINALIZING,
+            CompetitionState.FINISHED);
+
     private static final String onePlayerReason = "Cannot have a competition with only one player";
     private static final String hostDeletedReason = "The host deleted their account";
 
@@ -133,7 +139,7 @@ public class CompetitionService {
         return new Result.Success<>(result);
     }
 
-    public Result<ds454.locomotive.generated.grpc.competition.CompetitionProgressSnapshot, Problem> getCompetitionProgress(
+    public Result<ds454.locomotive.generated.grpc.competition.FullCompetition, Problem> getCompetitionProgress(
             String uuid,
             String requester) {
         var parsedId = parseCompetitionId(uuid);
@@ -146,7 +152,7 @@ public class CompetitionService {
 
         // Someone else is refreshing the data, just return the current data
         if (!hasRefreshLock)
-            return getStoredSnapshot(compId, requester);
+            return getStoredCompetition(compId, requester);
 
         // We need to refresh the data
         var fromRepo = compRepo.getCompetitionWithoutSnapshot(compId, requester);
@@ -157,6 +163,7 @@ public class CompetitionService {
                         .map(ds454.locomotive.competition.model.Competition::getSnapshot)
                         .orElse(null));
 
+        var competition = fromRepo.get();
         ds454.locomotive.competition.model.CompetitionProgressSnapshot newSnapshot;
         switch (result) {
             case Result.Success(ds454.locomotive.competition.model.CompetitionProgressSnapshot s) -> {
@@ -171,21 +178,21 @@ public class CompetitionService {
                 // next refresh is tried once the period is up.
                 log.error("Refreshing competition {} failed, returning the stored snapshot instead: {} {}",
                         compId, f.getProblem(), f.getMessage());
-                return getStoredSnapshot(compId, requester);
+                return getStoredCompetition(compId, requester);
             }
         }
 
-        return new Result.Success<>(modelToSnapshot(newSnapshot, requester));
+        return new Result.Success<>(modelToFullCompetition(competition, newSnapshot, requester));
     }
 
-    // The snapshot as it's stored now, without refreshing it.
-    private Result<ds454.locomotive.generated.grpc.competition.CompetitionProgressSnapshot, Problem> getStoredSnapshot(
+    // The competition and its snapshot as they're stored now, without refreshing.
+    private Result<ds454.locomotive.generated.grpc.competition.FullCompetition, Problem> getStoredCompetition(
             UUID compId, String requester) {
-        var fromRepo = compRepo.getCompetitionProgressSnapshot(compId, requester);
+        var fromRepo = compRepo.findByUuid(compId, requester);
         if (fromRepo.isEmpty())
             return new Result.Failure<>(competitionDoesNotExist("id"));
 
-        return new Result.Success<>(modelToSnapshot(fromRepo.get().getSnapshot(), requester));
+        return new Result.Success<>(modelToFullCompetition(fromRepo.get(), requester));
     }
 
     public List<ds454.locomotive.generated.grpc.competition.ShortCompetition> getCompetitions(String uuid,
@@ -569,6 +576,15 @@ public class CompetitionService {
 
     private static ds454.locomotive.generated.grpc.competition.FullCompetition modelToFullCompetition(
             ds454.locomotive.competition.model.Competition comp, String requester) {
+        return modelToFullCompetition(comp, comp.getSnapshot(), requester);
+    }
+
+    // Uses the given snapshot rather than the one on comp, which may not have been
+    // loaded or may be stale.
+    private static ds454.locomotive.generated.grpc.competition.FullCompetition modelToFullCompetition(
+            ds454.locomotive.competition.model.Competition comp,
+            ds454.locomotive.competition.model.CompetitionProgressSnapshot snapshot,
+            String requester) {
 
         var partial = ds454.locomotive.generated.grpc.competition.FullCompetition
                 .newBuilder()
@@ -593,8 +609,10 @@ public class CompetitionService {
                         .setAchievementDescription(winCondition.getDescription())
                         .build())
                         .toList())
-                .addAllPendingInvites(comp.getInvitations().stream().map(invitee -> invitee.getUserUuid()).toList())
-                .setSnapshot(extractCompetitionProgressSnapshot(comp, requester));
+                .addAllPendingInvites(comp.getInvitations().stream().map(invitee -> invitee.getUserUuid()).toList());
+
+        if (snapshot != null && hasSnapshot.contains(comp.getState()))
+            partial.setSnapshot(modelToSnapshot(snapshot, requester));
 
         if (comp.getCancellationReason() != null)
             partial.setCancellationReason(comp.getCancellationReason());
@@ -644,12 +662,6 @@ public class CompetitionService {
         }
 
         return builder.build();
-    }
-
-    // The competition's stored snapshot as the requester sees it.
-    private static ds454.locomotive.generated.grpc.competition.CompetitionProgressSnapshot extractCompetitionProgressSnapshot(
-            ds454.locomotive.competition.model.Competition comp, String requester) {
-        return modelToSnapshot(comp.getSnapshot(), requester);
     }
 
     private boolean tryLock(UUID competitionId, String requester, String threadId) {
